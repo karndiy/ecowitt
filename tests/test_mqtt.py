@@ -112,12 +112,20 @@ def test_real_broker_roundtrip(server, tmp_path):
     port = _free_port()
     conf = tmp_path / "m.conf"
     conf.write_text(f"listener {port} 127.0.0.1\nallow_anonymous true\n")
-    broker = subprocess.Popen(["mosquitto", "-c", str(conf)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    broker = subprocess.Popen(["mosquitto", "-c", str(conf)], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     try:
-        time.sleep(0.5)
+        # รอจน broker เปิดพอร์ตจริง (เครื่อง CI อาจช้า)
+        for _ in range(100):
+            if broker.poll() is not None:
+                pytest.skip("mosquitto exited: " + broker.stderr.read().decode(errors="replace")[:200])
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+                break
+            except OSError:
+                time.sleep(0.1)
         A.mqtt = MqttBridge(f"127.0.0.1:{port}", prefix="ecowitt", on_raw=A.on_mqtt_raw,
                             on_status=A.on_mqtt_status, on_event=A.on_mqtt_event)
-        for _ in range(50):
+        for _ in range(150):
             if A.mqtt.connected:
                 break
             time.sleep(0.1)
@@ -132,7 +140,7 @@ def test_real_broker_roundtrip(server, tmp_path):
         esp.loop_start()
         time.sleep(0.3)
         esp.publish("ecowitt/esp-x/raw", json.dumps({"start": 500, "regs": REGS}))
-        for _ in range(50):
+        for _ in range(100):
             if "esp-x" in A.rs485_latest:
                 break
             time.sleep(0.1)
