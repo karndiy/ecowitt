@@ -1,0 +1,159 @@
+{
+  "_comment": "ComWinTop CWT-UWD series RS485 Small Weather Station (manual V1.7). Default 4800 8N1, addr 1, func 03. ตั้ง ESP: start=500 count=16 (reg 0x1F4-0x203). label ใส่ได้ทั้งข้อความเดียว หรือ {th,en,zh} หลายภาษา. แก้ไฟล์นี้แล้วเซิร์ฟเวอร์โหลดใหม่เอง",
+  "fields": [
+    {
+      "name": "wind_speed_ms",
+      "label": {
+        "th": "ความเร็วลม",
+        "en": "Wind speed",
+        "zh": "风速"
+      },
+      "unit": "m/s",
+      "reg": 500,
+      "scale": 0.1,
+      "decimals": 1
+    },
+    {
+      "name": "wind_level",
+      "label": {
+        "th": "ระดับลม (Beaufort)",
+        "en": "Wind force (Beaufort)",
+        "zh": "风力等级 (蒲福)"
+      },
+      "unit": "",
+      "reg": 501,
+      "scale": 1,
+      "decimals": 0
+    },
+    {
+      "name": "wind_dir_deg",
+      "label": {
+        "th": "ทิศลม (0=N, 90=E)",
+        "en": "Wind direction (0=N, 90=E)",
+        "zh": "风向 (0=北, 90=东)"
+      },
+      "unit": "°",
+      "reg": 503,
+      "scale": 1,
+      "decimals": 0
+    },
+    {
+      "name": "humidity",
+      "label": {
+        "th": "ความชื้น",
+        "en": "Humidity",
+        "zh": "湿度"
+      },
+      "unit": "%",
+      "reg": 504,
+      "scale": 0.1,
+      "decimals": 1
+    },
+    {
+      "name": "temperature_c",
+      "label": {
+        "th": "อุณหภูมิ",
+        "en": "Temperature",
+        "zh": "温度"
+      },
+      "unit": "°C",
+      "reg": 505,
+      "scale": 0.1,
+      "signed": true,
+      "decimals": 1
+    },
+    {
+      "name": "noise_db",
+      "label": {
+        "th": "เสียง",
+        "en": "Noise",
+        "zh": "噪声"
+      },
+      "unit": "dB",
+      "reg": 506,
+      "scale": 0.1,
+      "decimals": 1
+    },
+    {
+      "name": "pm25",
+      "label": {
+        "th": "PM2.5",
+        "en": "PM2.5",
+        "zh": "PM2.5"
+      },
+      "unit": "µg/m³",
+      "reg": 507,
+      "scale": 1,
+      "decimals": 0
+    },
+    {
+      "name": "pm10",
+      "label": {
+        "th": "PM10",
+        "en": "PM10",
+        "zh": "PM10"
+      },
+      "unit": "µg/m³",
+      "reg": 508,
+      "scale": 1,
+      "decimals": 0
+    },
+    {
+      "name": "pressure_hpa",
+      "label": {
+        "th": "ความกดอากาศ",
+        "en": "Air pressure",
+        "zh": "气压"
+      },
+      "unit": "hPa",
+      "reg": 509,
+      "scale": 1,
+      "decimals": 0
+    },
+    {
+      "name": "light_lux",
+      "label": {
+        "th": "แสง",
+        "en": "Illuminance",
+        "zh": "光照度"
+      },
+      "unit": "lux",
+      "reg": 510,
+      "words": 2,
+      "word_order": "hi_lo",
+      "scale": 1,
+      "decimals": 0
+    },
+    {
+      "name": "rain_mm",
+      "label": {
+        "th": "ฝนสะสม (ตั้งแต่เปิดเครื่อง)",
+        "en": "Rainfall (since power-on)",
+        "zh": "累计降雨 (开机以来)"
+      },
+      "unit": "mm",
+      "reg": 513,
+      "scale": 0.1,
+      "decimals": 1
+    },
+    {
+      "name": "solar_wm2",
+      "label": {
+        "th": "รังสีอาทิตย์",
+        "en": "Solar radiation",
+        "zh": "太阳辐射"
+      },
+      "unit": "W/m²",
+      "reg": 515,
+      "scale": 1,
+      "decimals": 0
+    }
+  ],
+  "_notes": [
+    "reg 502 = ทิศลม 8 ทิศ (0=N..7=NW), reg 512 = แสงหน่วย 100 lux, reg 514 = reserve — ไม่ได้แสดง",
+    "ความกดอากาศจากเซ็นเซอร์เป็น 0.1 kPa = 1 hPa จึงใช้ scale 1 เป็น hPa",
+    "ฝนเป็นค่าสะสม รีเซ็ตเป็น 0 เมื่อปิดไฟเลี้ยง หรือเขียน 0x5A ที่ reg 0x6002",
+    "รุ่นที่ไม่มีบางเซ็นเซอร์ (เช่น PM/เสียง/รังสี) จะอ่านได้ 0 — ลบ field นั้นออกได้",
+    "Parameter: 0x07D0 (2000) Slave ID, 0x07D1 (2001) baud 0=2400 1=4800 2=9600 3=19200 4=38400 5=57600 6=115200 7=1200"
+  ]
+}

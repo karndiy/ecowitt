@@ -1,0 +1,14 @@
+[Unit]
+Description=WS90 Weather Dashboard (rtl_433 -> SQLite -> web)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pi
+WorkingDirectory=/home/pi/ws90-dashboard
+ExecStart=/home/pi/ws90-dashboard/venv/bin/python app.py --db /home/pi/ws90-dashboard/ws90.db
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 560" font-family="system-ui, 'Noto Sans Thai', sans-serif">
+  <rect width="980" height="560" fill="#0f1419"/>
+  <text x="24" y="38" fill="#e6edf3" font-size="20" font-weight="700">Wiring: CWT-UWD sensor → XY-485 → NodeMCU ESP8266 → WiFi → dashboard</text>
+
+  <!-- PSU -->
+  <rect x="30" y="80" width="200" height="120" rx="10" fill="#182029" stroke="#495057"/>
+  <text x="130" y="112" fill="#e6edf3" font-size="16" font-weight="700" text-anchor="middle">Power supply</text>
+  <text x="130" y="134" fill="#8b98a5" font-size="13" text-anchor="middle">10-30V DC (12V/24V)</text>
+  <circle cx="215" cy="160" r="6" fill="#fa5252"/><text x="200" y="165" fill="#e6edf3" font-size="13" text-anchor="end">V+</text>
+  <circle cx="215" cy="185" r="6" fill="#adb5bd"/><text x="200" y="190" fill="#e6edf3" font-size="13" text-anchor="end">GND</text>
+
+  <!-- Sensor -->
+  <rect x="30" y="280" width="200" height="220" rx="10" fill="#182029" stroke="#495057"/>
+  <text x="130" y="312" fill="#e6edf3" font-size="16" font-weight="700" text-anchor="middle">CWT-UWD sensor</text>
+  <text x="130" y="333" fill="#8b98a5" font-size="13" text-anchor="middle">Modbus RTU (shutter box)</text>
+  <g font-size="13" fill="#e6edf3" text-anchor="end">
+    <circle cx="215" cy="370" r="6" fill="#8d5524"/><text x="200" y="375">Brown = 10-30V</text>
+    <circle cx="215" cy="405" r="6" fill="#212529" stroke="#adb5bd"/><text x="200" y="410">Black = GND</text>
+    <circle cx="215" cy="440" r="6" fill="#fcc419"/><text x="200" y="445">Yellow = A+</text>
+    <circle cx="215" cy="475" r="6" fill="#339af0"/><text x="200" y="480">Blue = B-</text>
+  </g>
+
+  <!-- XY-485 -->
+  <rect x="400" y="300" width="190" height="210" rx="10" fill="#1c3a5e" stroke="#4dabf7"/>
+  <text x="495" y="330" fill="#e6edf3" font-size="16" font-weight="700" text-anchor="middle">XY-485</text>
+  <text x="495" y="350" fill="#a5d8ff" font-size="12" text-anchor="middle">auto direction · DE/RE = ไม่ใช้</text>
+  <g font-size="13" fill="#e6edf3">
+    <circle cx="415" cy="440" r="6" fill="#fcc419"/><text x="428" y="445">A+</text>
+    <circle cx="415" cy="475" r="6" fill="#339af0"/><text x="428" y="480">B-</text>
+    <circle cx="415" cy="405" r="6" fill="#868e96"/><text x="428" y="410">Earth (opt.)</text>
+    <g text-anchor="end">
+      <circle cx="575" cy="380" r="6" fill="#fcc419"/><text x="562" y="385">VCC (yellow)</text>
+      <circle cx="575" cy="415" r="6" fill="#fa5252"/><text x="562" y="420">RXD (red)</text>
+      <circle cx="575" cy="450" r="6" fill="#ffffff"/><text x="562" y="455">TXD (white)</text>
+      <circle cx="575" cy="485" r="6" fill="#495057"/><text x="562" y="490">GND (black)</text>
+    </g>
+  </g>
+
+  <!-- NodeMCU -->
+  <rect x="740" y="300" width="200" height="210" rx="10" fill="#212529" stroke="#868e96"/>
+  <text x="840" y="330" fill="#e6edf3" font-size="16" font-weight="700" text-anchor="middle">NodeMCU ESP8266</text>
+  <text x="840" y="350" fill="#8b98a5" font-size="12" text-anchor="middle">USB-C 5V / or 5V buck</text>
+  <g font-size="13" fill="#e6edf3">
+    <circle cx="755" cy="380" r="6" fill="#fcc419"/><text x="768" y="385">3V</text>
+    <circle cx="755" cy="415" r="6" fill="#fa5252"/><text x="768" y="420">D5 (GPIO14) RX</text>
+    <circle cx="755" cy="450" r="6" fill="#ffffff"/><text x="768" y="455">D6 (GPIO12) TX</text>
+    <circle cx="755" cy="485" r="6" fill="#adb5bd"/><text x="768" y="490">G</text>
+  </g>
+
+  <!-- Wires -->
+  <g fill="none" stroke-width="4" stroke-linecap="round">
+    <path d="M215 160 H300 V370 H215" stroke="#a0522d"/>
+    <path d="M215 185 H280 V405 H215" stroke="#868e96"/>
+    <path d="M215 440 H415" stroke="#fcc419"/>
+    <path d="M215 475 H415" stroke="#339af0"/>
+    <path d="M575 380 H755" stroke="#fcc419"/>
+    <path d="M575 415 H755" stroke="#fa5252"/>
+    <path d="M575 450 H755" stroke="#f1f3f5"/>
+    <path d="M575 485 H755" stroke="#868e96"/>
+    <path d="M280 185 H330 V540 H700 V485" stroke="#868e96" stroke-dasharray="6 6" stroke-width="2.5"/>
+  </g>
+  <text x="515" y="532" fill="#8b98a5" font-size="12" text-anchor="middle">common ground (recommended): PSU GND → NodeMCU G</text>
+
+  <!-- notes -->
+  <rect x="400" y="80" width="540" height="170" rx="10" fill="#2b1d0e" stroke="#e8590c"/>
+  <text x="420" y="108" fill="#ffa94d" font-size="15" font-weight="700">⚠ Notes</text>
+  <g fill="#ffe8cc" font-size="13">
+    <text x="420" y="134">• XY-485 labels are from the MCU side: TXD → ESP TX (D6), RXD → ESP RX (D5).</text>
+    <text x="420" y="157">• Harness colours: black=GND, red=RXD, white=TXD, yellow=VCC (red is NOT power).</text>
+    <text x="420" y="180">• Brown must read +11.7V vs black (no minus). Never 12V on ESP / TTL pins.</text>
+    <text x="420" y="203">• Sensor data registers start at 500 (0x1F4) · 4800 baud · addr 1 · func 03.</text>
+    <text x="420" y="226">• TXD LED flickers during web Scan. No reply? swap A↔B (harmless).</text>
+  </g>
+</svg>

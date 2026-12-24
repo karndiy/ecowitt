@@ -1,0 +1,644 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Weather Station</title>
+<script>
+  // ใช้ธีมที่บันทึกไว้ก่อนหน้าเว็บวาด (กันจอกระพริบ)
+  (function () {
+    var th = null;
+    try { th = localStorage.getItem('theme'); } catch (e) {}
+    if (!th) th = window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    document.documentElement.dataset.theme = th;
+  })();
+</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.5/socket.io.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+  /* ---- themes: dark (default) / light / warm ---- */
+  :root, :root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #0f1419; --panel: #182029; --line: #263240; --text: #e6edf3; --muted: #8b98a5; --title: #e6edf3;
+    --seg-on: #243142; --link: #74c0fc; --needle-tail: #2f3b48;
+    --err-bg: #3b1219; --err-line: #7a1f2b; --err-text: #ffa8a8;
+    --temp: #e76624; --hum: #00a888; --wind: #0aac23; --gust: #d28e05; --rain: #338ced; --uv: #9887ef;
+  }
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --bg: #f4f6f9; --panel: #ffffff; --line: #e1e6ec; --text: #1b2430; --muted: #5b6b7b; --title: #1b2430;
+    --seg-on: #e3ebf5; --link: #1b64be; --needle-tail: #c9d1da;
+    --err-bg: #fff0f0; --err-line: #f3b4b4; --err-text: #b42318;
+    --temp: #f47230; --hum: #00b894; --wind: #008a17; --gust: #f2a600; --rain: #257de0; --uv: #6a4ce2;
+  }
+  :root[data-theme="warm"] {
+    color-scheme: light;
+    --bg: #f5eee3; --panel: #fffaf2; --line: #eadfcd; --text: #3a2e23; --muted: #7c6b58; --title: #3a2e23;
+    --seg-on: #f0e3cf; --link: #a5521b; --needle-tail: #d9cbb5;
+    --err-bg: #fcebe4; --err-line: #e9b8a3; --err-text: #a1401c;
+    --temp: #f47230; --hum: #00b894; --wind: #008a17; --gust: #f2a600; --rain: #257de0; --uv: #6a4ce2;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font-family: "Noto Sans Thai", "Sarabun", system-ui, sans-serif; }
+  header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+           padding: 14px 20px; border-bottom: 1px solid var(--line); }
+  h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  h1 small { color: var(--muted); font-weight: 400; margin-left: 6px; }
+  .status { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #555; }
+  .dot.live { background: #40c057; box-shadow: 0 0 8px #40c057; }
+  .dot.stale { background: #fab005; }
+  .dot.err { background: #fa5252; }
+  main { padding: 16px 20px 40px; max-width: 1400px; margin: 0 auto; }
+  .error { display: none; background: var(--err-bg); border: 1px solid var(--err-line); color: var(--err-text);
+           padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; font-size: 14px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .card .label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .card .value { font-size: 32px; font-weight: 600; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .card .value .u { font-size: 15px; color: var(--muted); font-weight: 400; margin-left: 3px; }
+  .card .sub { font-size: 13px; color: var(--muted); margin-top: 4px; }
+  .card.wide { grid-column: span 2; display: flex; gap: 16px; align-items: center; }
+  @media (max-width: 420px) { .card.wide { grid-column: span 1; flex-direction: column; } }
+  #compass { width: 120px; height: 120px; flex: none; }
+  #needle { transition: transform .8s ease; transform-origin: 60px 60px; }
+  .bar { height: 6px; background: var(--line); border-radius: 3px; margin-top: 8px; overflow: hidden; }
+  .bar > div { height: 100%; border-radius: 3px; transition: width .6s; }
+  .toolbar { display: flex; justify-content: space-between; align-items: center; margin: 22px 0 10px; flex-wrap: wrap; gap: 8px; }
+  .toolbar h2 { font-size: 15px; margin: 0; font-weight: 600; }
+  .seg button { background: var(--panel); color: var(--muted); border: 1px solid var(--line);
+                padding: 6px 12px; cursor: pointer; font: inherit; font-size: 13px; }
+  .seg button:first-child { border-radius: 6px 0 0 6px; }
+  .seg button:last-child { border-radius: 0 6px 6px 0; }
+  .seg button.on { color: var(--text); background: var(--seg-on); }
+  .seg a { color: var(--muted); font-size: 13px; margin-left: 10px; }
+  .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 12px; }
+  @media (max-width: 480px) { .charts { grid-template-columns: 1fr; } }
+  .chart.sm { height: 230px; }
+  .chart { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; height: 280px; }
+  .rs-raw { margin-top: 10px; font-size: 13px; color: var(--muted); }
+  .rs-raw summary { cursor: pointer; }
+  .rs-raw table { border-collapse: collapse; margin-top: 8px; font-variant-numeric: tabular-nums; }
+  .rs-raw td, .rs-raw th { border: 1px solid var(--line); padding: 4px 10px; text-align: right; }
+  .rs-raw th { color: var(--text); font-weight: 600; }
+  .muted { color: var(--muted); font-size: 13px; font-weight: 400; }
+  footer { color: var(--muted); font-size: 12px; text-align: center; margin-top: 24px; }
+  /* ---- language switcher + responsive ---- */
+  header { position: sticky; top: 0; z-index: 10; background: var(--bg); }
+  .hdr-right { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .lang { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
+          padding: 5px 8px; font: inherit; font-size: 13px; cursor: pointer; }
+  .seg { display: flex; flex-wrap: wrap; align-items: center; row-gap: 6px; }
+  .rs-raw { overflow-x: auto; }
+  .charts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); }
+  @media (min-width: 641px) and (max-width: 1100px) {
+    .charts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 640px) {
+    header { padding: 10px 12px; }
+    h1 { font-size: 16px; }
+    main { padding: 12px 12px 32px; }
+    .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .card { padding: 10px 12px; }
+    .card .label { font-size: 11px; }
+    .card .value { font-size: 24px; }
+    .card .value .u { font-size: 12px; }
+    .card .sub { font-size: 12px; }
+    .card.wide { grid-column: span 2; flex-direction: row; gap: 10px; }
+    #compass { width: 88px; height: 88px; }
+    .toolbar { margin: 16px 0 8px; }
+    .toolbar h2 { font-size: 14px; }
+    #rsDev { display: block; margin-top: 3px; font-size: 12px; }
+    .seg button { padding: 6px 9px; font-size: 12px; }
+    .seg a { margin-left: 8px; font-size: 12px; }
+    .charts { grid-template-columns: 1fr; gap: 8px; }
+    .chart { height: 240px; padding: 8px; }
+    .chart.sm { height: 200px; }
+    footer { font-size: 11px; }
+  }
+  @media (max-width: 360px) {
+    .grid { grid-template-columns: 1fr; }
+    .card.wide { grid-column: span 1; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>🌦️ <span data-i18n="app_title">Weather Station</span> <small id="sensor"></small></h1>
+  <div class="hdr-right">
+    <div class="status" id="ws90Status" style="display:none"><span class="dot" id="dot"></span><span id="statusText">…</span></div>
+    <a href="/help" class="lang" style="text-decoration:none">❓ <span data-i18n="help">คู่มือ</span></a>
+    <select id="theme" class="lang" aria-label="Theme">
+      <option value="dark" data-i18n="th_dark">มืด</option><option value="light" data-i18n="th_light">สว่าง</option><option value="warm" data-i18n="th_warm">อบอุ่น</option>
+    </select>
+    <select id="lang" class="lang" aria-label="Language">
+      <option value="th">ไทย</option><option value="en">English</option><option value="zh">中文</option>
+    </select>
+  </div>
+</header>
+
+<main>
+  <div class="error" id="err"></div>
+
+  <div class="grid" id="ws90Grid" style="display:none">
+    <div class="card">
+      <div class="label"><span data-i18n="temp">อุณหภูมิ</span></div>
+      <div class="value"><span id="temp">--</span><span class="u">°C</span></div>
+      <div class="sub"><span data-i18n="feels">รู้สึกเหมือน</span> <b id="feels">--</b>°C · <span data-i18n="minmax">ต่ำ/สูง</span> <span id="tminmax">--</span></div>
+    </div>
+    <div class="card">
+      <div class="label"><span data-i18n="humidity">ความชื้น</span></div>
+      <div class="value"><span id="hum">--</span><span class="u">%</span></div>
+      <div class="sub"><span data-i18n="dew">จุดน้ำค้าง</span> <b id="dew">--</b>°C</div>
+    </div>
+    <div class="card wide">
+      <svg id="compass" viewBox="0 0 120 120">
+        <circle cx="60" cy="60" r="54" fill="none" style="stroke:var(--line)" stroke-width="2"/>
+        <g style="fill:var(--muted)" font-size="11" text-anchor="middle" font-weight="600">
+          <text x="60" y="17" fill="#ff7b54">N</text><text x="106" y="64">E</text>
+          <text x="60" y="111">S</text><text x="14" y="64">W</text>
+        </g>
+        <g id="needle">
+          <polygon points="60,14 66,60 60,54 54,60" style="fill:var(--wind)"/>
+          <polygon points="60,106 66,60 60,66 54,60" style="fill:var(--needle-tail)"/>
+        </g>
+        <circle cx="60" cy="60" r="4" style="fill:var(--text)"/>
+      </svg>
+      <div>
+        <div class="label"><span data-i18n="wind">ลม</span></div>
+        <div class="value"><span id="wind">--</span><span class="u">km/h</span></div>
+        <div class="sub"><span data-i18n="gust">กระโชก</span> <b id="gust">--</b> km/h · <span id="wdir">--</span></div>
+        <div class="sub"><span data-i18n="gust_max_today">กระโชกสูงสุดวันนี้</span> <span id="gustmax">--</span> km/h</div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="label"><span data-i18n="rain_today">ฝนวันนี้</span></div>
+      <div class="value"><span id="rainToday">--</span><span class="u">mm</span></div>
+      <div class="sub"><span data-i18n="rain_1h">1 ชม.ล่าสุด</span> <b id="rain1h">--</b> mm · <span data-i18n="total">สะสม</span> <span id="rainTotal">--</span></div>
+    </div>
+    <div class="card">
+      <div class="label">UV Index</div>
+      <div class="value"><span id="uvi">--</span></div>
+      <div class="sub" id="uvLevel">--</div>
+      <div class="bar"><div id="uvBar" style="width:0;background:var(--uv)"></div></div>
+    </div>
+    <div class="card">
+      <div class="label"><span data-i18n="light">แสง</span></div>
+      <div class="value"><span id="lux">--</span><span class="u">klux</span></div>
+      <div class="sub">≈ <span id="wm2">--</span> W/m²</div>
+    </div>
+    <div class="card">
+      <div class="label"><span data-i18n="sensor">เซ็นเซอร์</span></div>
+      <div class="value" style="font-size:22px"><span id="batt">--</span><span class="u">V</span></div>
+      <div class="sub">Supercap <span id="cap">--</span> V · RSSI <span id="rssi">--</span> dB</div>
+      <div class="sub"><span data-i18n="pkts_today">วันนี้รับได้</span> <span id="count">--</span> <span data-i18n="packets">แพ็กเก็ต</span></div>
+    </div>
+  </div>
+
+  <div id="rsSection" style="display:none">
+    <div class="toolbar">
+      <h2><span data-i18n="rs_title">เซ็นเซอร์ RS485</span> <span class="muted" id="rsDev"></span>
+        <a id="rsCfg" target="_blank" style="display:none;color:var(--link);font-size:13px;font-weight:400;margin-left:8px">⚙ <span data-i18n="esp_cfg">ตั้งค่า ESP</span></a>
+        <a id="rsLog" target="_blank" style="display:none;color:var(--link);font-size:13px;font-weight:400;margin-left:8px">📋 Log</a></h2>
+      <div class="status"><span class="dot" id="rsDot"></span><span id="rsAge">--</span></div>
+    </div>
+    <div class="error" id="rsErr"></div>
+    <div class="grid" id="rsGrid"></div>
+    <details class="rs-raw">
+      <summary><span data-i18n="raw_regs">Register ดิบ (ใช้เทียบกับ rs485_map.json)</span></summary>
+      <table id="rsRaw"></table>
+    </details>
+  </div>
+
+  <div class="toolbar">
+    <h2><span data-i18n="history">ย้อนหลัง</span></h2>
+    <div class="seg">
+      <button data-h="6" data-i18n="r6h">6 ชม.</button><button data-h="24" class="on" data-i18n="r24h">24 ชม.</button><button data-h="168" data-i18n="r7d">7 วัน</button><button data-h="720" data-i18n="r30d">30 วัน</button>
+      <a id="rsCsv" href="/api/rs485/export.csv?hours=24" style="display:none">⬇ CSV RS485</a>
+      <a id="csv" href="/api/export.csv?hours=24" style="display:none">⬇ CSV WS90</a>
+    </div>
+  </div>
+
+  <div class="charts" id="rsCharts"></div>
+  <p class="muted" id="rsChartsEmpty" style="display:none" data-i18n="rs_empty">ยังไม่มีข้อมูล RS485 ในช่วงเวลานี้</p>
+
+  <div class="charts" id="ws90Charts" style="display:none">
+    <div class="chart"><canvas id="cTemp"></canvas></div>
+    <div class="chart"><canvas id="cWind"></canvas></div>
+    <div class="chart"><canvas id="cRain"></canvas></div>
+    <div class="chart"><canvas id="cSun"></canvas></div>
+  </div>
+
+  <footer>RS485 (ESP8266) / Ecowitt WS90 · SQLite · Socket.IO · <span data-i18n="footer_hint">ชี้เมาส์บนกราฟเพื่อดูค่า</span></footer>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const fmt = (v, d = 1) => (v === null || v === undefined) ? '--' : Number(v).toFixed(d);
+let hours = 24, lastRx = null, history = [];
+
+// ---------------- i18n (เพิ่มภาษาได้โดยเพิ่ม object ใหม่ + <option> ใน #lang)
+const I18N = {
+  th: {
+    app_title: 'สถานีตรวจอากาศ', th_dark: 'มืด', th_light: 'สว่าง', th_warm: 'อบอุ่น',
+    temp: 'อุณหภูมิ', feels: 'รู้สึกเหมือน', minmax: 'ต่ำ/สูง', humidity: 'ความชื้น', dew: 'จุดน้ำค้าง',
+    wind: 'ลม', gust: 'กระโชก', gust_max_today: 'กระโชกสูงสุดวันนี้', rain_today: 'ฝนวันนี้', rain_1h: '1 ชม.ล่าสุด',
+    total: 'สะสม', light: 'แสง', sensor: 'เซ็นเซอร์', pkts_today: 'วันนี้รับได้', packets: 'แพ็กเก็ต',
+    rs_title: 'เซ็นเซอร์ RS485', esp_cfg: 'ตั้งค่า ESP', raw_regs: 'Register ดิบ (ใช้เทียบกับ rs485_map.json)',
+    history: 'ย้อนหลัง', r6h: '6 ชม.', r24h: '24 ชม.', r7d: '7 วัน', r30d: '30 วัน',
+    rs_empty: 'ยังไม่มีข้อมูล RS485 ในช่วงเวลานี้', footer_hint: 'ชี้เมาส์หรือแตะบนกราฟเพื่อดูค่า',
+    no_data: 'ยังไม่มีข้อมูล', updated_s: 'อัปเดต {0} วินาทีที่แล้ว', no_data_min: 'ไม่ได้รับข้อมูลมา {0} นาที',
+    disconnected: 'ขาดการเชื่อมต่อเซิร์ฟเวอร์', esp_err: 'ESP8266 อ่านเซ็นเซอร์ไม่ได้: ',
+    no_fields: 'ยังไม่มี field ใน rs485_map.json — ดู register ดิบด้านล่าง',
+    uv_low: 'ต่ำ', uv_mod: 'ปานกลาง', uv_high: 'สูง', uv_vhigh: 'สูงมาก', uv_ext: 'อันตราย',
+    c_temp_hum: 'อุณหภูมิ & ความชื้น', temp_c: 'อุณหภูมิ °C', hum_pct: 'ความชื้น %', c_wind: 'ลม (km/h)',
+    read_rate: 'อ่านสำเร็จ {0}%',
+    help: 'คู่มือ',
+    avg: 'เฉลี่ย', c_rain: 'ปริมาณฝน', rain_per: 'ฝน mm/ช่วง', c_sun: 'แสง & UV', light_klux: 'แสง klux',
+  },
+  en: {
+    app_title: 'Weather Station', th_dark: 'Dark', th_light: 'Light', th_warm: 'Warm',
+    temp: 'Temperature', feels: 'Feels like', minmax: 'Min/Max', humidity: 'Humidity', dew: 'Dew point',
+    wind: 'Wind', gust: 'Gust', gust_max_today: 'Max gust today', rain_today: 'Rain today', rain_1h: 'Last 1 h',
+    total: 'Total', light: 'Light', sensor: 'Sensor', pkts_today: 'Received today', packets: 'packets',
+    rs_title: 'RS485 sensor', esp_cfg: 'ESP settings', raw_regs: 'Raw registers (compare with rs485_map.json)',
+    history: 'History', r6h: '6 h', r24h: '24 h', r7d: '7 days', r30d: '30 days',
+    rs_empty: 'No RS485 data in this time range yet', footer_hint: 'Hover or tap a chart to see values',
+    no_data: 'No data yet', updated_s: 'Updated {0} s ago', no_data_min: 'No data for {0} min',
+    disconnected: 'Disconnected from server', esp_err: 'ESP8266 cannot read the sensor: ',
+    no_fields: 'No fields in rs485_map.json yet — see raw registers below',
+    uv_low: 'Low', uv_mod: 'Moderate', uv_high: 'High', uv_vhigh: 'Very high', uv_ext: 'Extreme',
+    c_temp_hum: 'Temperature & humidity', temp_c: 'Temperature °C', hum_pct: 'Humidity %', c_wind: 'Wind (km/h)',
+    read_rate: 'read OK {0}%',
+    help: 'Help',
+    avg: 'Average', c_rain: 'Rainfall', rain_per: 'Rain mm/interval', c_sun: 'Light & UV', light_klux: 'Light klux',
+  },
+  zh: {
+    app_title: '气象站', th_dark: '深色', th_light: '浅色', th_warm: '暖色',
+    temp: '温度', feels: '体感', minmax: '最低/最高', humidity: '湿度', dew: '露点',
+    wind: '风', gust: '阵风', gust_max_today: '今日最大阵风', rain_today: '今日降雨', rain_1h: '最近 1 小时',
+    total: '累计', light: '光照', sensor: '传感器', pkts_today: '今日接收', packets: '个数据包',
+    rs_title: 'RS485 传感器', esp_cfg: 'ESP 设置', raw_regs: '原始寄存器（对照 rs485_map.json）',
+    history: '历史', r6h: '6 小时', r24h: '24 小时', r7d: '7 天', r30d: '30 天',
+    rs_empty: '此时间段暂无 RS485 数据', footer_hint: '将鼠标悬停或点击图表查看数值',
+    no_data: '暂无数据', updated_s: '{0} 秒前更新', no_data_min: '{0} 分钟未收到数据',
+    disconnected: '与服务器断开连接', esp_err: 'ESP8266 无法读取传感器：',
+    no_fields: 'rs485_map.json 中尚无字段——请查看下方原始寄存器',
+    uv_low: '低', uv_mod: '中等', uv_high: '高', uv_vhigh: '很高', uv_ext: '极高',
+    c_temp_hum: '温度与湿度', temp_c: '温度 °C', hum_pct: '湿度 %', c_wind: '风 (km/h)',
+    read_rate: '读取成功 {0}%',
+    help: '帮助',
+    avg: '平均', c_rain: '降雨量', rain_per: '降雨 mm/区间', c_sun: '光照与紫外线', light_klux: '光照 klux',
+  },
+};
+const LOCALE = { th: 'th-TH', en: 'en-GB', zh: 'zh-CN' };
+const store_ = { get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } },
+                 set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} } };
+let LANG = store_.get('lang') || (navigator.language || 'en').slice(0, 2);
+if (!I18N[LANG]) LANG = 'en';
+let THEME = document.documentElement.dataset.theme || 'dark';
+function t(k, ...a) {
+  let s = (I18N[LANG] && I18N[LANG][k]) ?? I18N.en[k] ?? k;
+  a.forEach((v, i) => { s = s.replace(`{${i}}`, v); });
+  return s;
+}
+// label ใน rs485_map.json เป็นข้อความเดียว หรือ {"th": "...", "en": "...", "zh": "..."}
+function fieldLabel(m) {
+  const l = m?.label;
+  if (l && typeof l === 'object') return l[LANG] || l.en || l.th || Object.values(l)[0];
+  return l ?? m?.name ?? '';
+}
+// สีเส้นจาก server เป็นชุดสำหรับพื้นมืด -> สลับเป็นชุดพื้นสว่างของ palette เดียวกันเมื่อใช้ธีมสว่าง/อบอุ่น
+const LIGHT_OF = { '#338ced': '#257de0', '#e76624': '#f47230', '#00a888': '#00b894', '#d28e05': '#f2a600',
+                   '#e24d8b': '#ee7fac', '#0aac23': '#008a17', '#9887ef': '#6a4ce2', '#eb6263': '#ec4647' };
+const seriesColor = c => THEME === 'dark' ? c : (LIGHT_OF[(c || '').toLowerCase()] || c);
+
+// ---------------- charts
+Chart.defaults.color = css('--muted');
+Chart.defaults.borderColor = css('--line');
+Chart.defaults.font.family = 'system-ui, sans-serif';
+Chart.defaults.elements.point.radius = 0;
+Chart.defaults.elements.line.borderWidth = 2;
+Chart.defaults.elements.line.tension = 0.3;
+Chart.defaults.plugins.legend.labels.boxWidth = 12;
+Chart.defaults.interaction = { mode: 'index', intersect: false };
+Chart.defaults.maintainAspectRatio = false;
+
+function mk(id, title, datasets, scales) {
+  return new Chart($(id), {
+    type: 'line',
+    data: { labels: [], datasets },
+    options: { animation: false, plugins: { title: { display: true, text: title, align: 'start', color: css('--title') } },
+               scales: { x: { ticks: { maxTicksLimit: 8, maxRotation: 0 } }, ...scales } }
+  });
+}
+const cTemp = mk('cTemp', t('c_temp_hum'), [
+  { label: t('temp_c'), borderColor: css('--temp'), yAxisID: 'y' },
+  { label: t('hum_pct'), borderColor: css('--hum'), yAxisID: 'y1' },
+], { y: { position: 'left' }, y1: { position: 'right', min: 0, max: 100, grid: { drawOnChartArea: false } } });
+const cWind = mk('cWind', t('c_wind'), [
+  { label: t('avg'), borderColor: css('--wind'), fill: true, backgroundColor: 'rgba(140,233,154,.12)' },
+  { label: t('gust'), borderColor: css('--gust'), borderWidth: 1 },
+], { y: { min: 0 } });
+const cRain = new Chart($('cRain'), {
+  type: 'bar',
+  data: { labels: [], datasets: [{ label: t('rain_per'), backgroundColor: css('--rain') }] },
+  options: { animation: false, plugins: { title: { display: true, text: t('c_rain'), align: 'start', color: css('--title') } },
+             scales: { x: { ticks: { maxTicksLimit: 8, maxRotation: 0 } }, y: { min: 0 } } }
+});
+const cSun = mk('cSun', t('c_sun'), [
+  { label: t('light_klux'), borderColor: css('--gust'), yAxisID: 'y' },
+  { label: 'UVI', borderColor: css('--uv'), yAxisID: 'y1' },
+], { y: { min: 0 }, y1: { position: 'right', min: 0, max: 14, grid: { drawOnChartArea: false } } });
+
+function label(ts) {
+  const d = new Date(ts.replace(' ', 'T'));
+  const hm = d.toLocaleTimeString(LOCALE[LANG], { hour: '2-digit', minute: '2-digit' });
+  return hours > 24 ? d.toLocaleDateString(LOCALE[LANG], { day: 'numeric', month: 'short' }) + ' ' + hm : hm;
+}
+
+function rainDeltas(rows) {
+  let prev = null;
+  return rows.map(r => {
+    const v = r.rain_mm;
+    let d = 0;
+    if (prev !== null && v !== null && v > prev) d = +(v - prev).toFixed(1);
+    if (v !== null) prev = v;
+    return d;
+  });
+}
+
+function drawCharts() {
+  const L = history.map(r => label(r.ts));
+  const set = (c, arrs) => { c.data.labels = L; arrs.forEach((a, i) => c.data.datasets[i].data = a); c.update('none'); };
+  set(cTemp, [history.map(r => r.temperature_c), history.map(r => r.humidity)]);
+  set(cWind, [history.map(r => r.wind_avg_ms == null ? null : +(r.wind_avg_ms * 3.6).toFixed(1)),
+              history.map(r => r.wind_max_ms == null ? null : +(r.wind_max_ms * 3.6).toFixed(1))]);
+  set(cRain, [rainDeltas(history)]);
+  set(cSun, [history.map(r => r.light_lux == null ? null : +(r.light_lux / 1000).toFixed(1)), history.map(r => r.uvi)]);
+}
+
+async function loadHistory() {
+  history = await (await fetch(`/api/history?hours=${hours}`)).json();
+  if (history.length) showWs90();
+  drawCharts();
+  loadRsHistory();
+}
+
+document.querySelectorAll('.seg button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('.seg button').forEach(x => x.classList.remove('on'));
+  b.classList.add('on'); hours = +b.dataset.h;
+  $('csv').href = `/api/export.csv?hours=${hours}`;
+  $('rsCsv').href = `/api/rs485/export.csv?hours=${hours}`;
+  loadHistory();
+});
+
+// ---------------- cards
+function uvText(u) {
+  if (u == null) return ['--', '#555'];
+  if (u < 3) return [t('uv_low'), '#40c057'];
+  if (u < 6) return [t('uv_mod'), '#fab005'];
+  if (u < 8) return [t('uv_high'), '#fd7e14'];
+  if (u < 11) return [t('uv_vhigh'), '#fa5252'];
+  return [t('uv_ext'), '#be4bdb'];
+}
+
+function showWs90() {
+  for (const id of ['ws90Grid', 'ws90Charts']) $(id).style.display = '';
+  $('ws90Status').style.display = 'flex';
+  $('csv').style.display = '';
+}
+function render({ reading: r, today: t, status: s }) {
+  if (s && s.source !== 'none') showStatus(s);
+  if (!r) return;
+  showWs90();
+  lastRx = new Date(r.ts);
+  $('sensor').textContent = `ID ${r.sensor_id ?? '-'}`;
+  $('temp').textContent = fmt(r.temperature_c);
+  $('feels').textContent = fmt(r.feels_like_c);
+  $('hum').textContent = fmt(r.humidity, 0);
+  $('dew').textContent = fmt(r.dew_point_c);
+  $('wind').textContent = fmt(r.wind_avg_kmh);
+  $('gust').textContent = fmt(r.wind_max_kmh);
+  $('wdir').textContent = r.wind_dir_deg == null ? '--' : `${r.wind_compass} ${r.wind_dir_deg}°`;
+  if (r.wind_dir_deg != null) $('needle').style.transform = `rotate(${r.wind_dir_deg}deg)`;
+  $('rainTotal').textContent = fmt(r.rain_mm);
+  $('uvi').textContent = fmt(r.uvi);
+  const [ut, uc] = uvText(r.uvi);
+  $('uvLevel').textContent = ut; $('uvLevel').style.color = uc;
+  $('uvBar').style.width = Math.min(100, (r.uvi || 0) / 12 * 100) + '%'; $('uvBar').style.background = uc;
+  $('lux').textContent = r.light_lux == null ? '--' : (r.light_lux / 1000).toFixed(1);
+  $('wm2').textContent = r.light_lux == null ? '--' : Math.round(r.light_lux / 126.7);
+  $('batt').textContent = r.battery_mv == null ? '--' : (r.battery_mv / 1000).toFixed(2);
+  $('cap').textContent = fmt(r.supercap_v);
+  $('rssi').textContent = fmt(r.rssi);
+  if (t) {
+    $('tminmax').textContent = t.tmin == null ? '--' : `${fmt(t.tmin)} / ${fmt(t.tmax)}`;
+    $('gustmax').textContent = t.gust_max == null ? '--' : fmt(t.gust_max * 3.6);
+    $('rainToday').textContent = fmt(t.rain_today);
+    $('rain1h').textContent = fmt(t.rain_1h);
+    $('count').textContent = t.n ?? '--';
+  }
+  updateFreshness();
+}
+
+function showStatus(s) {
+  const e = $('err');
+  if (s.error) { e.style.display = 'block'; e.textContent = '⚠ ' + s.error; } else e.style.display = 'none';
+}
+
+function updateFreshness() {
+  const dot = $('dot'), txt = $('statusText');
+  if (!lastRx) { dot.className = 'dot'; txt.textContent = t('no_data'); return; }
+  const age = (Date.now() - lastRx) / 1000;
+  dot.className = 'dot ' + (age < 30 ? 'live' : age < 300 ? 'stale' : 'err');
+  txt.textContent = age < 60 ? t('updated_s', Math.round(age)) : t('no_data_min', Math.round(age / 60));
+}
+setInterval(updateFreshness, 1000);
+
+// ---------------- socket
+const socket = io();
+socket.on('connect', loadHistory);
+socket.on('disconnect', () => { $('dot').className = 'dot err'; $('statusText').textContent = t('disconnected'); });
+socket.on('status', showStatus);
+socket.on('reading', msg => {
+  render(msg);
+  // เติมจุดล่าสุดลงกราฟ (ไม่ต้องโหลดใหม่ทั้งชุด)
+  const r = msg.reading;
+  if (r && hours <= 24 && (!history.length || history[history.length - 1].ts !== r.ts)) {
+    history.push(r);
+    const cutoff = Date.now() - hours * 3600e3;
+    while (history.length && new Date(history[0].ts.replace(' ', 'T')) < cutoff) history.shift();
+    drawCharts();
+  }
+});
+
+// ---------------- RS485 (ESP8266)
+let rsLast = null, lastRs = null;
+function renderRs(d) {
+  lastRs = d;
+  $('rsSection').style.display = 'block';
+  rsLast = new Date(d.ts.replace(' ', 'T'));
+  const extra = [d.slave != null ? `addr ${d.slave}` : '', d.baud ? `${d.baud} bps` : '',
+                 d.rssi != null ? `WiFi ${d.rssi} dBm` : '', d.fw ? `fw ${d.fw}` : '',
+                 d.diag && (d.diag.read_ok + d.diag.read_fail) ? t('read_rate', (d.diag.read_ok * 100 / (d.diag.read_ok + d.diag.read_fail)).toFixed(1)) : ''
+                ].filter(Boolean).join(' · ');
+  $('rsDev').textContent = `${d.device}${extra ? ' · ' + extra : ''}`;
+  const cfgLink = $('rsCfg');
+  if (d.ip && /^[0-9.]+$/.test(d.ip)) { cfgLink.href = `http://${d.ip}/`; cfgLink.style.display = 'inline'; }
+  const logLink = $('rsLog');
+  if (d.ip && /^[0-9.]+$/.test(d.ip) && d.fw && d.fw >= '2.6') { logLink.href = `http://${d.ip}/log`; logLink.style.display = 'inline'; }
+  const e = $('rsErr');
+  if (d.error) { e.style.display = 'block'; e.textContent = '⚠ ' + t('esp_err') + d.error; }
+  else e.style.display = 'none';
+  const vals = d.values || {}, meta = d.meta || {};
+  $('rsGrid').innerHTML = Object.keys(vals).map(k => `
+    <div class="card"><div class="label">${fieldLabel(meta[k]) || k}</div>
+    <div class="value">${fmtVal(vals[k], meta[k])}<span class="u">${meta[k]?.unit ?? ''}</span></div></div>`).join('')
+    || `<div class="card"><div class="sub">${t('no_fields')}</div></div>`;
+  const regs = d.regs || [], st = d.start || 0;
+  $('rsRaw').innerHTML = '<tr><th>reg</th><th>hex</th><th>uint16</th><th>int16</th></tr>' +
+    regs.map((v, i) => `<tr><td>${st + i}</td><td>0x${(st + i).toString(16).toUpperCase().padStart(4, '0')}</td>
+      <td>${v}</td><td>${v > 32767 ? v - 65536 : v}</td></tr>`).join('');
+  updateRsAge();
+}
+function updateRsAge() {
+  if (!rsLast) return;
+  const age = (Date.now() - rsLast) / 1000;
+  $('rsDot').className = 'dot ' + (age < 60 ? 'live' : age < 300 ? 'stale' : 'err');
+  $('rsAge').textContent = age < 90 ? t('updated_s', Math.round(age)) : t('no_data_min', Math.round(age / 60));
+}
+setInterval(updateRsAge, 1000);
+
+// ---------------- RS485 graphs: กราฟละ 1 ค่า (แกน y ของตัวเอง) สีตามชนิดค่าจาก rs485_map.json
+const fmtVal = (v, m) => v == null ? '--' : Number(v).toFixed(m?.decimals ?? 1);
+let rsHist = { fields: [], points: [] }, rsCharts = {}, rsFieldKey = '';
+
+function buildRsCharts(fields) {
+  const key = LANG + THEME + fields.map(f => f.name + f.color + f.chart).join('|');
+  if (key === rsFieldKey) return;
+  rsFieldKey = key;
+  Object.values(rsCharts).forEach(c => c.destroy());
+  rsCharts = {};
+  const box = $('rsCharts');
+  box.innerHTML = fields.map(f => `<div class="chart sm"><canvas id="rc_${f.name}"></canvas></div>`).join('');
+  for (const f of fields) {
+    const dots = f.chart === 'dots';
+    rsCharts[f.name] = new Chart($('rc_' + f.name), {
+      type: 'line',
+      data: { labels: [], datasets: [{
+        label: fieldLabel(f), data: [], borderColor: seriesColor(f.color), backgroundColor: seriesColor(f.color),
+        borderWidth: 2, showLine: !dots, pointRadius: dots ? 2.5 : 0, pointHoverRadius: 5, spanGaps: true,
+      }] },
+      options: {
+        animation: false,
+        plugins: {
+          legend: { display: false },
+          title: { display: true, text: f.unit ? `${fieldLabel(f)} (${f.unit})` : fieldLabel(f), align: 'start', color: css('--title') },
+          tooltip: { callbacks: { label: c => ` ${fmtVal(c.parsed.y, f)} ${f.unit}` } },
+        },
+        scales: {
+          x: { ticks: { maxTicksLimit: 6, maxRotation: 0 } },
+          y: dots ? { min: 0, max: 360, ticks: { stepSize: 90, callback: v => ({0:'N',90:'E',180:'S',270:'W',360:'N'})[v] ?? v } }
+                  : {},
+        },
+      },
+    });
+  }
+}
+
+function drawRsCharts() {
+  const pts = rsHist.points;
+  $('rsChartsEmpty').style.display = pts.length ? 'none' : 'block';
+  const L = pts.map(p => label(p.ts));
+  for (const f of rsHist.fields) {
+    const c = rsCharts[f.name];
+    if (!c) continue;
+    c.data.labels = L;
+    c.data.datasets[0].data = pts.map(p => p.v[f.name] ?? null);
+    c.update('none');
+  }
+}
+
+async function loadRsHistory() {
+  try {
+    rsHist = await (await fetch(`/api/rs485/history?hours=${hours}`)).json();
+  } catch (e) { return; }
+  if (!rsHist.device) { $('rsChartsEmpty').style.display = 'block'; return; }
+  $('rsCsv').style.display = '';
+  buildRsCharts(rsHist.fields);
+  drawRsCharts();
+}
+
+socket.on('rs485', d => {
+  // เติมจุดล่าสุดลงกราฟแบบ realtime (ช่วงไม่เกิน 24 ชม.)
+  if (d.error || !d.values || !Object.keys(d.values).length || hours > 24) return;
+  if (rsHist.device && d.device !== rsHist.device) return;
+  if (!rsHist.device) { loadRsHistory(); return; }
+  const last = rsHist.points[rsHist.points.length - 1];
+  if (last && last.ts === d.ts) return;
+  rsHist.points.push({ ts: d.ts, v: d.values });
+  const cutoff = Date.now() - hours * 3600e3;
+  while (rsHist.points.length && new Date(rsHist.points[0].ts.replace(' ', 'T')) < cutoff) rsHist.points.shift();
+  drawRsCharts();
+});
+socket.on('rs485', renderRs);
+// ---------------- ภาษา / ธีม
+function styleWs90Charts() {
+  const title = css('--title');
+  const set = (c, text, labels, colors) => {
+    c.options.plugins.title.text = text;
+    c.options.plugins.title.color = title;
+    c.data.datasets.forEach((ds, i) => {
+      if (labels[i]) ds.label = labels[i];
+      if (colors[i]) { ds.borderColor = colors[i]; if (c.config.type === 'bar') ds.backgroundColor = colors[i]; }
+    });
+  };
+  set(cTemp, t('c_temp_hum'), [t('temp_c'), t('hum_pct')], [css('--temp'), css('--hum')]);
+  set(cWind, t('c_wind'), [t('avg'), t('gust')], [css('--wind'), css('--gust')]);
+  set(cRain, t('c_rain'), [t('rain_per')], [css('--rain')]);
+  set(cSun, t('c_sun'), [t('light_klux'), 'UVI'], [css('--gust'), css('--uv')]);
+  drawCharts();
+}
+function refreshAll() {
+  Chart.defaults.color = css('--muted');
+  Chart.defaults.borderColor = css('--line');
+  for (const c of [cTemp, cWind, cRain, cSun]) {
+    for (const ax of Object.values(c.options.scales || {})) {
+      ax.ticks = { ...(ax.ticks || {}), color: css('--muted') };
+      ax.grid = { ...(ax.grid || {}), color: css('--line') };
+    }
+  }
+  styleWs90Charts();
+  rsFieldKey = '';
+  if (rsHist.fields.length) { buildRsCharts(rsHist.fields); drawRsCharts(); }
+  if (lastRs) renderRs(lastRs);
+  updateFreshness();
+  updateRsAge();
+}
+function applyLang(lang) {
+  LANG = I18N[lang] ? lang : 'en';
+  store_.set('lang', LANG);
+  document.documentElement.lang = LANG;
+  document.title = t('app_title');
+  document.querySelectorAll('[data-i18n]').forEach(el => { el.textContent = t(el.dataset.i18n); });
+  $('lang').value = LANG;
+  refreshAll();
+}
+function applyTheme(theme) {
+  THEME = ['dark', 'light', 'warm'].includes(theme) ? theme : 'dark';
+  store_.set('theme', THEME);
+  document.documentElement.dataset.theme = THEME;
+  $('theme').value = THEME;
+  refreshAll();
+}
+$('lang').onchange = e => applyLang(e.target.value);
+$('theme').onchange = e => applyTheme(e.target.value);
+applyLang(LANG);
+$('theme').value = THEME;
+
+</script>
+</body>
+</html>

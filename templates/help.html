@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Help · Weather Station</title>
+<script>
+  (function () {
+    var th = null;
+    try { th = localStorage.getItem('theme'); } catch (e) {}
+    if (!th) th = window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    document.documentElement.dataset.theme = th;
+  })();
+</script>
+<style>
+  :root, :root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #0f1419; --panel: #182029; --line: #263240; --text: #e6edf3; --muted: #8b98a5;
+    --link: #74c0fc; --code: #0b1016; --warn-bg: #2b1d0e; --warn-line: #e8590c; --warn-text: #ffe8cc;
+    --ok: #69db7c;
+  }
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --bg: #f4f6f9; --panel: #ffffff; --line: #e1e6ec; --text: #1b2430; --muted: #5b6b7b;
+    --link: #1b64be; --code: #f0f3f7; --warn-bg: #fff4e6; --warn-line: #f59f00; --warn-text: #7a4a00;
+    --ok: #2b8a3e;
+  }
+  :root[data-theme="warm"] {
+    color-scheme: light;
+    --bg: #f5eee3; --panel: #fffaf2; --line: #eadfcd; --text: #3a2e23; --muted: #7c6b58;
+    --link: #a5521b; --code: #f3eadc; --warn-bg: #fcebe4; --warn-line: #e9b8a3; --warn-text: #7a3215;
+    --ok: #2b8a3e;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); line-height: 1.65;
+         font-family: "Noto Sans Thai", "Sarabun", "Noto Sans SC", system-ui, sans-serif; }
+  header { position: sticky; top: 0; z-index: 10; background: var(--bg); border-bottom: 1px solid var(--line);
+           display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 12px 20px; }
+  header h1 { font-size: 18px; margin: 0; }
+  header a { color: var(--link); text-decoration: none; font-size: 14px; }
+  .ctl { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  select { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
+           padding: 5px 8px; font: inherit; font-size: 13px; }
+  .wrap { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 24px; max-width: 1200px; margin: 0 auto; padding: 20px; }
+  .wrap > * { min-width: 0; }
+  nav.toc { position: sticky; top: 70px; align-self: start; background: var(--panel); border: 1px solid var(--line);
+            border-radius: 10px; padding: 12px 14px; font-size: 14px; max-height: calc(100vh - 90px); overflow: auto; }
+  nav.toc a { display: block; color: var(--muted); text-decoration: none; padding: 4px 0; }
+  nav.toc a:hover { color: var(--text); }
+  main section[data-lang] { display: none; }
+  main section[data-lang].on { display: block; }
+  h2 { font-size: 20px; margin: 28px 0 10px; padding-top: 6px; border-top: 1px solid var(--line); }
+  h2:first-child { border-top: 0; margin-top: 0; }
+  h3 { font-size: 16px; margin: 18px 0 6px; }
+  p, li { font-size: 15px; }
+  a { color: var(--link); }
+  code, pre { font-family: ui-monospace, Consolas, monospace; background: var(--code); border: 1px solid var(--line);
+              border-radius: 5px; }
+  code { padding: 1px 5px; font-size: 13px; }
+  pre { padding: 10px 12px; overflow-x: auto; font-size: 13px; line-height: 1.5; }
+  pre code { border: 0; padding: 0; background: none; }
+  table { border-collapse: collapse; width: 100%; margin: 8px 0 14px; font-size: 14px; }
+  th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: var(--panel); }
+  .tw { overflow-x: auto; }
+  .note { background: var(--warn-bg); border: 1px solid var(--warn-line); color: var(--warn-text);
+          border-radius: 8px; padding: 10px 14px; margin: 10px 0; font-size: 14px; }
+  figure { margin: 12px 0; }
+  figure img { width: 100%; border-radius: 8px; border: 1px solid var(--line); }
+  figcaption { color: var(--muted); font-size: 13px; margin-top: 4px; }
+  details { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; margin: 8px 0; padding: 0 14px; }
+  details[open] { padding-bottom: 10px; }
+  summary { cursor: pointer; padding: 10px 0; font-weight: 600; font-size: 15px; }
+  .search { width: 100%; margin: 6px 0 10px; background: var(--panel); color: var(--text); border: 1px solid var(--line);
+            border-radius: 6px; padding: 8px 10px; font: inherit; }
+  ol li, ul li { margin: 3px 0; }
+  .ok { color: var(--ok); font-weight: 600; }
+  @media (max-width: 860px) {
+    .wrap { grid-template-columns: minmax(0, 1fr); padding: 12px; }
+    nav.toc { position: static; max-height: none; }
+    header { padding: 10px 12px; }
+  }
+  @media print {
+    header .ctl, nav.toc { display: none; }
+    .wrap { display: block; }
+    details { break-inside: avoid; }
+    details:not([open]) > *:not(summary) { display: block; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>❓ <span id="hTitle">คู่มือการใช้งาน</span></h1>
+  <div class="ctl">
+    <a href="/" id="back">← Dashboard</a>
+    <select id="theme" aria-label="Theme">
+      <option value="dark">🌙</option><option value="light">☀️</option><option value="warm">🟫</option>
+    </select>
+    <select id="lang" aria-label="Language">
+      <option value="th">ไทย</option><option value="en">English</option><option value="zh">中文</option>
+    </select>
+  </div>
+</header>
+
+<div class="wrap">
+  <nav class="toc" id="toc"></nav>
+  <main>
+
+<!-- ======================================================================= ไทย -->
+<section data-lang="th">
+  <h2 id="th-overview">1. ภาพรวมระบบ</h2>
+  <p>ระบบนี้อ่านค่าจาก<b>สถานีตรวจอากาศ RS485 (ComWinTop CWT-UWD)</b> ผ่าน <b>ESP8266 + โมดูล RS485</b> แล้วส่งผ่าน WiFi มาเก็บและแสดงผลที่ <b>server (Flask)</b> แบบ realtime</p>
+  <pre><code>เซ็นเซอร์ CWT-UWD ─A/B─ MAX485 / XY-485 ─UART─ ESP8266 ─WiFi─ server (app.py) ─ เบราว์เซอร์
+                                                      └ หน้าเว็บของ ESP (ตั้งค่า / log / OTA)</code></pre>
+  <ul>
+    <li><b>เซ็นเซอร์:</b> ลม (ความเร็ว ทิศ ระดับ), อุณหภูมิ, ความชื้น, ความกดอากาศ, PM2.5/PM10, เสียง, แสง, ฝน, รังสีอาทิตย์</li>
+    <li><b>ESP8266:</b> ถามค่าแบบ Modbus RTU ทุก 10 วินาที แล้ว POST เข้า <code>/api/ingest</code></li>
+    <li><b>Server:</b> เก็บลง SQLite แสดงการ์ด กราฟย้อนหลัง และดาวน์โหลด CSV ได้</li>
+  </ul>
+
+  <h2 id="th-wiring">2. อุปกรณ์และการต่อสาย</h2>
+  <div class="note">⚠ ปิดไฟทุกครั้งก่อนต่อหรือย้ายสาย และห้ามต่อไฟ 12V เข้าขาใดของ ESP8266 หรือฝั่ง TTL ของโมดูล RS485</div>
+  <h3>สายของเซ็นเซอร์</h3>
+  <div class="tw"><table><tr><th>สี</th><th>หน้าที่</th><th>ต่อไปที่</th></tr>
+    <tr><td>น้ำตาล</td><td>ไฟ + 10–30V DC</td><td>PSU +V</td></tr>
+    <tr><td>ดำ</td><td>GND</td><td>PSU −V / COM (และต่อกราวด์ร่วมไป G ของ NodeMCU)</td></tr>
+    <tr><td>เหลือง</td><td>RS485 A+</td><td>A ของโมดูล RS485</td></tr>
+    <tr><td>น้ำเงิน</td><td>RS485 B−</td><td>B ของโมดูล RS485</td></tr></table></div>
+  <h3>แบบที่ 1: โมดูล MAX485 (ใช้งานอยู่ตอนนี้)</h3>
+  <div class="tw"><table><tr><th>MAX485</th><th>NodeMCU</th></tr>
+    <tr><td>RO</td><td>D7</td></tr><tr><td>DI</td><td>D4</td></tr><tr><td>DE</td><td>D6</td></tr><tr><td>RE</td><td>D5</td></tr>
+    <tr><td>VCC</td><td>3V (หรือ VIN 5V)</td></tr><tr><td>GND</td><td>G</td></tr></table></div>
+  <p>ที่หน้าตั้งค่าของ ESP กดปุ่ม <b>"MAX485 ตามภาพ (RO D7, DI D4, DE D6, RE D5)"</b> แล้วบันทึก</p>
+  <figure><img src="/static/wiring_max485_large.png" alt="MAX485 wiring" loading="lazy"><figcaption>ผังต่อแบบ MAX485 (แบบ DE+RE รวมกันที่ D1 ก็ใช้ได้ — เลือกชุดขาให้ตรงที่หน้าตั้งค่า)</figcaption></figure>
+  <h3>แบบที่ 2: โมดูล XY-485 (สลับทิศเอง)</h3>
+  <div class="tw"><table><tr><th>XY-485 (สายจากขั้วต่อขาว)</th><th>NodeMCU</th></tr>
+    <tr><td>VCC (เหลือง)</td><td>3V</td></tr><tr><td>TXD (ขาว)</td><td>D6</td></tr><tr><td>RXD (แดง)</td><td>D5</td></tr><tr><td>GND (ดำ)</td><td>G</td></tr></table></div>
+  <p>ป้ายบน XY-485 ตั้งชื่อจากมุม MCU: <b>TXD ต่อกับ TX ของ ESP</b> ที่หน้าตั้งค่ากดปุ่ม <b>"XY-485"</b></p>
+  <figure><img src="/static/wiring_large.png" alt="XY-485 wiring" loading="lazy"><figcaption>ผังต่อแบบ XY-485</figcaption></figure>
+
+  <h2 id="th-start">3. เริ่มต้นใช้งาน</h2>
+  <h3>3.1 เปิด server (Windows)</h3>
+  <pre><code>E:
+cd \KarnDIY\ecowitt
+start_server.bat</code></pre>
+  <p>เปิด <code>http://localhost:5000</code> หรือ <code>http://&lt;IP เครื่อง&gt;:5000</code> จากเครื่องอื่น (ต้องเปิด firewall พอร์ต 5000 — ดูหัวข้อ FAQ)</p>
+  <h3>3.2 แฟลช ESP8266 ครั้งแรก (ผ่าน USB)</h3>
+  <pre><code>flash_esp8266.bat COM8</code></pre>
+  <p>สคริปต์จะติดตั้งเครื่องมือ ถาม WiFi (2.4GHz) / IP server / ชื่ออุปกรณ์ แล้วคอมไพล์และอัปโหลดให้ <b>ตั้งชื่ออุปกรณ์ไม่ซ้ำกัน</b> เช่น <code>rs485-1</code>, <code>rs485-2</code></p>
+  <h3>3.3 ตั้งค่า WiFi ผ่านมือถือ (ถ้าต่อ WiFi ไม่ได้)</h3>
+  <ol><li>ESP จะเปิด WiFi ชื่อ <code>RS485-Setup-XXXX</code></li><li>ต่อด้วยมือถือ หน้าตั้งค่าจะเด้งขึ้น (หรือเปิด <code>http://192.168.4.1</code>)</li>
+    <li>เลือก WiFi ใส่รหัส กดบันทึก ESP จะรีบูตและต่อ WiFi</li></ol>
+  <h3>3.4 ตั้งค่าเซ็นเซอร์</h3>
+  <p>เปิด <code>http://&lt;IP ESP&gt;/config</code> แล้วตั้ง: Address <b>1</b>, Baud <b>4800</b>, Function <b>03</b>, Register เริ่ม <b>500</b>, จำนวน <b>16</b>, ชุดขาให้ตรงกับโมดูล → กดบันทึก → หน้าสถานะ กด "อ่านตอนนี้"</p>
+
+  <h2 id="th-dashboard">4. ใช้งาน Dashboard</h2>
+  <ul>
+    <li><b>การ์ด:</b> ค่าล่าสุดของทุกค่า อัปเดตทุก 10 วินาที จุดสีเขียว = ข้อมูลสด</li>
+    <li><b>กราฟย้อนหลัง:</b> กราฟละ 1 ค่า เลือกช่วง 6 ชม. / 24 ชม. / 7 วัน / 30 วัน ชี้เมาส์หรือแตะเพื่อดูค่า</li>
+    <li><b>⬇ CSV RS485:</b> ดาวน์โหลดข้อมูลช่วงที่เลือก เปิดใน Excel ได้</li>
+    <li><b>⚙ ตั้งค่า ESP / 📋 Log:</b> ลิงก์ไปหน้าเว็บของ ESP ตัวนั้น</li>
+    <li><b>ธีม / ภาษา:</b> มุมขวาบน (มืด / สว่าง / อบอุ่น · ไทย / English / 中文) ระบบจำไว้ในเบราว์เซอร์</li>
+    <li><b>Register ดิบ:</b> กดเปิดใต้การ์ด ใช้เทียบค่าดิบกับ <code>rs485_map.json</code></li>
+  </ul>
+
+  <h2 id="th-esp">5. หน้าเว็บของ ESP8266</h2>
+  <div class="tw"><table><tr><th>หน้า</th><th>ใช้ทำอะไร</th></tr>
+    <tr><td><code>/</code> สถานะ</td><td>WiFi, POST ล่าสุด, % อ่านสำเร็จ, ขาที่ใช้, ค่า register ล่าสุด, ปุ่ม "อ่านตอนนี้"</td></tr>
+    <tr><td><code>/config</code> ตั้งค่า</td><td>WiFi, URL server, Modbus, ชุดขา RX/TX/DE/RE, ลองซ้ำ, รหัสผ่านหน้าเว็บ, รีบูต, ล้าง WiFi</td></tr>
+    <tr><td><code>/modbus</code></td><td><b>Scan</b> หา address/baud, <b>ดักฟัง</b> ข้อมูลดิบ, <b>Dump</b> register</td></tr>
+    <tr><td><code>/log</code></td><td>สรุปการทำงาน คำแนะนำแก้ปัญหา log ล่าสุด และดาวน์โหลด log ใน flash</td></tr>
+    <tr><td><code>/update</code></td><td>อัปโหลดไฟล์ .bin เพื่ออัป firmware</td></tr>
+    <tr><td><code>/help</code></td><td>คู่มือย่อ + FAQ บนตัว ESP</td></tr></table></div>
+  <p><b>ปุ่ม FLASH บนบอร์ด</b> กดค้าง 5 วินาที = ล้าง WiFi และเข้าโหมดตั้งค่า</p>
+
+  <h2 id="th-ota">6. อัปเดต firmware ผ่าน WiFi (OTA)</h2>
+  <pre><code>ota_update.bat 172.22.1.178</code></pre>
+  <p>สคริปต์จะคอมไพล์ <code>firmware\esp8266_rs485</code> ส่งเข้า ESP และรอจนกลับมาออนไลน์ ค่าที่ตั้งไว้ (WiFi, ขา, register) ไม่หาย</p>
+
+  <h2 id="th-map">7. ปรับ register map (rs485_map.json)</h2>
+  <p>แต่ละ field กำหนดว่า register ไหนแปลงเป็นค่าอะไร แก้แล้ว server โหลดใหม่เองภายใน 10 วินาที</p>
+  <pre><code>{ "name": "temperature_c", "label": {"th": "อุณหภูมิ", "en": "Temperature", "zh": "温度"},
+  "unit": "°C", "reg": 505, "scale": 0.1, "signed": true, "decimals": 1 }</code></pre>
+  <div class="tw"><table><tr><th>key</th><th>ความหมาย</th></tr>
+    <tr><td>reg</td><td>เลข register จริง (เช่น 505)</td></tr><tr><td>scale / offset</td><td>ค่าจริง = ค่าดิบ × scale + offset</td></tr>
+    <tr><td>signed</td><td>ค่าติดลบได้ (int16)</td></tr><tr><td>words / word_order</td><td>ค่า 32-bit ใช้ 2 register (hi_lo / lo_hi)</td></tr>
+    <tr><td>color / chart / agg</td><td>สีเส้น, <code>dots</code> สำหรับทิศ, การเฉลี่ย <code>avg</code>/<code>max</code>/<code>circ</code></td></tr></table></div>
+
+  <h2 id="th-faq">8. คำถามที่พบบ่อย / แก้ปัญหา</h2>
+  <input class="search" placeholder="🔍 ค้นหาปัญหา เช่น timeout, ร้อน, WiFi" data-faq-search>
+  <div data-faq>
+  <details><summary>อ่านค่าไม่ได้เลย ขึ้น timeout (no response) ทุกครั้ง</summary>
+    <ol><li>วัดไฟที่สายน้ำตาล (+) กับดำ ต้องได้ <b>+10–30V ไม่มีเครื่องหมายลบ</b></li>
+      <li>เช็คว่าหน้าตั้งค่า "ชุดขา" ตรงกับที่ต่อจริง (หน้าสถานะแถว "ขา")</li>
+      <li>สลับสาย A กับ B (ไม่เสียหาย)</li><li>ต่อกราวด์ร่วม PSU −V → NodeMCU G</li>
+      <li>ใช้ <code>/modbus</code> → Scan / ดักฟัง เพื่อหา address และ baud</li></ol></details>
+  <details><summary>อ่านได้บ้างพลาดบ้าง (% อ่านสำเร็จต่ำ)</summary>
+    <p>เปิด <code>/log</code> ดูชนิดข้อผิดพลาด: <b>timeout</b> มาก = หน้าสัมผัสสาย/เบรดบอร์ดหลวม หรือไฟเลี้ยงไม่นิ่ง · <b>CRC/short</b> มาก = สัญญาณเพี้ยน (สายยาว ไม่ตีเกลียว ไม่มีกราวด์ร่วม) แก้โดยเพิ่ม "ลองซ้ำ" ที่หน้าตั้งค่า ใช้สายตีเกลียว และใส่ตัวต้านทาน 120Ω คร่อม A–B ที่ปลายสายถ้าสายยาว</p></details>
+  <details><summary>บอร์ดหรือโมดูล RS485 ร้อน</summary>
+    <p>ถอดไฟทันที สาเหตุที่พบ: ไฟ PSU กลับขั้วพร้อมต่อกราวด์ร่วม, VCC/GND ของโมดูลสลับ, สายไฟเลี้ยงแตะสาย A/B ทดสอบทีละขั้น: ESP อย่างเดียว → เพิ่มโมดูล → วัดขั้วไฟ → ต่อเซ็นเซอร์ (ยังไม่ต่อกราวด์ร่วม) → ต่อกราวด์ร่วม</p></details>
+  <details><summary>วัดไฟได้ค่าติดลบ (เช่น −11.7V)</summary>
+    <p>สายแดงของมิเตอร์อยู่ฝั่งลบ ถ้าวัดที่สายเซ็นเซอร์ (แดงจิ้มน้ำตาล) แล้วติดลบ = ไฟกลับขั้ว ปิด PSU แล้วสลับสายที่ขั้ว PSU</p></details>
+  <details><summary>XY-485 ต่อ TXD/RXD อย่างไร ไฟ TXD ไม่กะพริบ</summary>
+    <p>TXD (ขาว) → D6, RXD (แดง) → D5 ไฟ TXD กะพริบสั้นมากตอนอ่านปกติ ให้กด Scan ที่ <code>/modbus</code> จะกะพริบถี่ ถ้ายังไม่กะพริบ สลับ D5/D6</p></details>
+  <details><summary>ESP ขึ้น POST -1 / dashboard ไม่มีข้อมูล</summary>
+    <p>เช็คว่า server เปิดอยู่, URL ในหน้าตั้งค่า ESP ถูก (<code>http://IP:5000/api/ingest</code>), เปิด firewall พอร์ต 5000:</p>
+    <pre><code>netsh advfirewall firewall add rule name="WS90" dir=in action=allow protocol=TCP localport=5000</code></pre>
+    <p>(รันใน cmd แบบ Run as administrator)</p></details>
+  <details><summary>เปิด dashboard จากมือถือหรือเครื่องอื่นไม่ได้</summary>
+    <p>ใช้ IP ของเครื่อง server (ไม่ใช่ localhost) และเปิด firewall พอร์ต 5000 ตามข้อด้านบน มือถือต้องอยู่วง WiFi เดียวกัน</p></details>
+  <details><summary>ESP ต่อ WiFi ไม่ได้ / เปลี่ยน WiFi</summary>
+    <p>ESP รองรับเฉพาะ <b>2.4GHz</b> ถ้าต่อไม่ได้จะเปิด <code>RS485-Setup-XXXX</code> ให้ตั้งใหม่ หรือกดปุ่ม FLASH ค้าง 5 วินาทีเพื่อล้าง WiFi</p></details>
+  <details><summary>ลืมรหัสผ่านหน้าเว็บของ ESP</summary>
+    <p>ต่อ USB แล้วเปิด Serial Monitor (115200) พิมพ์ <code>webpass clear</code> หรือ <code>factory</code> (ล้างค่าทั้งหมดรวม WiFi)</p>
+    <pre><code>tools\arduino-cli.exe monitor -p COM8 -c baudrate=115200</code></pre></details>
+  <details><summary>OTA อัปเดตไม่ผ่าน</summary>
+    <p>เช็คว่าเปิด <code>http://IP ESP</code> ได้, ใส่รหัสผ่านหน้าเว็บถูก, ปิด Arduino IDE อื่น ถ้ายังไม่ได้ ใช้ <code>flash_esp8266.bat COM8</code> ผ่าน USB (ค่าที่ตั้งไว้ไม่หาย)</p></details>
+  <details><summary>ค่าแสดงผิด (เพี้ยน 10 เท่า / ชื่อไม่ตรง)</summary>
+    <p>เปิด "Register ดิบ" เทียบกับคู่มือเซ็นเซอร์ แล้วแก้ <code>scale</code> หรือ <code>reg</code> ใน <code>rs485_map.json</code> ไม่ต้องรีสตาร์ท</p></details>
+  <details><summary>ฝนสะสมกลับเป็น 0</summary>
+    <p>เซ็นเซอร์รีเซ็ตค่าฝนเมื่อไฟดับ (ตามคู่มือ) server คำนวณฝนรายวันจากผลต่าง จึงไม่ผิด</p></details>
+  <details><summary>เวลาใน log เป็น "+123s"</summary>
+    <p>ESP ยังไม่ได้ sync เวลาจากอินเทอร์เน็ต (NTP) — ต้องมีอินเทอร์เน็ต ถ้าวงแลนไม่มีอินเทอร์เน็ตจะแสดงเป็นเวลานับจากบูต</p></details>
+  <details><summary>เพิ่ม ESP / เซ็นเซอร์ตัวที่ 2</summary>
+    <p>แฟลชด้วยชื่ออุปกรณ์ใหม่ (เช่น <code>rs485-3</code>) dashboard แสดงตัวที่ส่งข้อมูลล่าสุด กราฟเลือกตามชื่ออุปกรณ์ได้ผ่าน <code>/api/rs485/history?device=rs485-3</code></p></details>
+  </div>
+
+  <h2 id="th-ref">9. ข้อมูลอ้างอิง</h2>
+  <div class="tw"><table><tr><th>รายการ</th><th>ค่า</th></tr>
+    <tr><td>เซ็นเซอร์</td><td>ComWinTop CWT-UWD · 4800 8N1 · address 1 · function 03 · register 500–515</td></tr>
+    <tr><td>Slave ID / baud register</td><td>2000 (0x7D0) / 2001 (0x7D1)</td></tr>
+    <tr><td>API</td><td><code>/api/rs485/latest</code>, <code>/api/rs485/history?hours=24</code>, <code>/api/rs485/export.csv</code>, <code>POST /api/ingest</code></td></tr>
+    <tr><td>ไฟล์สำคัญ</td><td><code>app.py</code>, <code>rs485_map.json</code>, <code>firmware\esp8266_rs485\</code>, <code>CLAUDE.md</code> (สำหรับพัฒนาต่อ)</td></tr></table></div>
+</section>
+
+<!-- ======================================================================= English -->
+<section data-lang="en">
+  <h2 id="en-overview">1. System overview</h2>
+  <p>This system reads an <b>RS485 weather station (ComWinTop CWT-UWD)</b> through an <b>ESP8266 + RS485 module</b> and sends the data over WiFi to a <b>Flask server</b> that stores and shows it in real time.</p>
+  <pre><code>CWT-UWD sensor ─A/B─ MAX485 / XY-485 ─UART─ ESP8266 ─WiFi─ server (app.py) ─ browser
+                                                   └ ESP web pages (settings / log / OTA)</code></pre>
+  <ul>
+    <li><b>Sensor:</b> wind (speed, direction, force), temperature, humidity, pressure, PM2.5/PM10, noise, light, rain, solar radiation</li>
+    <li><b>ESP8266:</b> polls via Modbus RTU every 10 s and POSTs to <code>/api/ingest</code></li>
+    <li><b>Server:</b> stores in SQLite, shows cards and history charts, exports CSV</li>
+  </ul>
+
+  <h2 id="en-wiring">2. Hardware and wiring</h2>
+  <div class="note">⚠ Always power off before wiring. Never connect 12V to any ESP8266 pin or to the TTL side of the RS485 module.</div>
+  <h3>Sensor cable</h3>
+  <div class="tw"><table><tr><th>Colour</th><th>Function</th><th>Connect to</th></tr>
+    <tr><td>Brown</td><td>+10–30V DC</td><td>PSU +V</td></tr>
+    <tr><td>Black</td><td>GND</td><td>PSU −V / COM (plus common ground to NodeMCU G)</td></tr>
+    <tr><td>Yellow</td><td>RS485 A+</td><td>Module A</td></tr>
+    <tr><td>Blue</td><td>RS485 B−</td><td>Module B</td></tr></table></div>
+  <h3>Option 1: MAX485 module (current setup)</h3>
+  <div class="tw"><table><tr><th>MAX485</th><th>NodeMCU</th></tr>
+    <tr><td>RO</td><td>D7</td></tr><tr><td>DI</td><td>D4</td></tr><tr><td>DE</td><td>D6</td></tr><tr><td>RE</td><td>D5</td></tr>
+    <tr><td>VCC</td><td>3V (or VIN 5V)</td></tr><tr><td>GND</td><td>G</td></tr></table></div>
+  <p>On the ESP settings page press <b>"MAX485 ตามภาพ (RO D7, DI D4, DE D6, RE D5)"</b> and save.</p>
+  <figure><img src="/static/wiring_max485_large.png" alt="MAX485 wiring" loading="lazy"><figcaption>MAX485 wiring (DE+RE bridged on D1 also works — pick the matching pin preset)</figcaption></figure>
+  <h3>Option 2: XY-485 module (auto direction)</h3>
+  <div class="tw"><table><tr><th>XY-485 (white connector)</th><th>NodeMCU</th></tr>
+    <tr><td>VCC (yellow)</td><td>3V</td></tr><tr><td>TXD (white)</td><td>D6</td></tr><tr><td>RXD (red)</td><td>D5</td></tr><tr><td>GND (black)</td><td>G</td></tr></table></div>
+  <p>XY-485 labels are from the MCU side: <b>TXD goes to the ESP's TX</b>. Choose the <b>"XY-485"</b> preset.</p>
+  <figure><img src="/static/wiring_large.png" alt="XY-485 wiring" loading="lazy"><figcaption>XY-485 wiring</figcaption></figure>
+
+  <h2 id="en-start">3. Getting started</h2>
+  <h3>3.1 Start the server (Windows)</h3>
+  <pre><code>E:
+cd \KarnDIY\ecowitt
+start_server.bat</code></pre>
+  <p>Open <code>http://localhost:5000</code>, or <code>http://&lt;PC IP&gt;:5000</code> from other devices (allow port 5000 in the firewall — see FAQ).</p>
+  <h3>3.2 First flash of the ESP8266 (USB)</h3>
+  <pre><code>flash_esp8266.bat COM8</code></pre>
+  <p>The script installs the tools, asks for WiFi (2.4GHz) / server IP / device name, then compiles and uploads. <b>Use a unique device name</b> such as <code>rs485-1</code>, <code>rs485-2</code>.</p>
+  <h3>3.3 WiFi setup from a phone (if WiFi fails)</h3>
+  <ol><li>The ESP opens a WiFi network named <code>RS485-Setup-XXXX</code></li><li>Join it; the setup page pops up (or open <code>http://192.168.4.1</code>)</li>
+    <li>Choose your WiFi, enter the password, save. The ESP reboots and connects.</li></ol>
+  <h3>3.4 Sensor settings</h3>
+  <p>Open <code>http://&lt;ESP IP&gt;/config</code>: Address <b>1</b>, Baud <b>4800</b>, Function <b>03</b>, Start register <b>500</b>, Count <b>16</b>, pin preset matching your module → Save → on the status page press "อ่านตอนนี้" (read now).</p>
+
+  <h2 id="en-dashboard">4. Using the dashboard</h2>
+  <ul>
+    <li><b>Cards:</b> latest value of every reading, updated every 10 s; green dot = live</li>
+    <li><b>History charts:</b> one chart per value; ranges 6 h / 24 h / 7 days / 30 days; hover or tap to read values</li>
+    <li><b>⬇ CSV RS485:</b> download the selected range (opens in Excel)</li>
+    <li><b>⚙ ESP settings / 📋 Log:</b> links to that ESP's web pages</li>
+    <li><b>Theme / language:</b> top right (Dark / Light / Warm · ไทย / English / 中文), remembered by the browser</li>
+    <li><b>Raw registers:</b> expand under the cards to compare raw values with <code>rs485_map.json</code></li>
+  </ul>
+
+  <h2 id="en-esp">5. ESP8266 web pages</h2>
+  <div class="tw"><table><tr><th>Page</th><th>Purpose</th></tr>
+    <tr><td><code>/</code> status</td><td>WiFi, last POST, read success %, pins, latest registers, "read now" button</td></tr>
+    <tr><td><code>/config</code></td><td>WiFi, server URL, Modbus, RX/TX/DE/RE pins, retries, web password, reboot, WiFi reset</td></tr>
+    <tr><td><code>/modbus</code></td><td><b>Scan</b> for address/baud, <b>sniff</b> raw bytes, <b>dump</b> registers</td></tr>
+    <tr><td><code>/log</code></td><td>Health summary, troubleshooting hints, recent log, flash log download</td></tr>
+    <tr><td><code>/update</code></td><td>Upload a .bin firmware file</td></tr>
+    <tr><td><code>/help</code></td><td>Short manual + FAQ on the ESP itself</td></tr></table></div>
+  <p><b>FLASH button:</b> hold 5 s = clear WiFi and enter setup mode.</p>
+
+  <h2 id="en-ota">6. Firmware update over WiFi (OTA)</h2>
+  <pre><code>ota_update.bat 172.22.1.178</code></pre>
+  <p>Compiles <code>firmware\esp8266_rs485</code>, uploads it and waits until the ESP is back. Saved settings (WiFi, pins, registers) are kept.</p>
+
+  <h2 id="en-map">7. Register map (rs485_map.json)</h2>
+  <p>Each field maps a register to a value. The server reloads the file automatically within 10 s.</p>
+  <pre><code>{ "name": "temperature_c", "label": {"th": "อุณหภูมิ", "en": "Temperature", "zh": "温度"},
+  "unit": "°C", "reg": 505, "scale": 0.1, "signed": true, "decimals": 1 }</code></pre>
+  <div class="tw"><table><tr><th>key</th><th>Meaning</th></tr>
+    <tr><td>reg</td><td>Actual register number (e.g. 505)</td></tr><tr><td>scale / offset</td><td>value = raw × scale + offset</td></tr>
+    <tr><td>signed</td><td>Can be negative (int16)</td></tr><tr><td>words / word_order</td><td>32-bit value over 2 registers (hi_lo / lo_hi)</td></tr>
+    <tr><td>color / chart / agg</td><td>Line colour, <code>dots</code> for direction, averaging <code>avg</code>/<code>max</code>/<code>circ</code></td></tr></table></div>
+
+  <h2 id="en-faq">8. FAQ / troubleshooting</h2>
+  <input class="search" placeholder="🔍 Search, e.g. timeout, hot, WiFi" data-faq-search>
+  <div data-faq>
+  <details><summary>No readings at all — always "timeout (no response)"</summary>
+    <ol><li>Measure brown (+) to black: must be <b>+10–30V with no minus sign</b></li>
+      <li>Check the pin preset matches the real wiring (status page, "ขา" row)</li>
+      <li>Swap A and B (harmless)</li><li>Add common ground: PSU −V → NodeMCU G</li>
+      <li>Use <code>/modbus</code> → Scan / Sniff to find address and baud</li></ol></details>
+  <details><summary>Some reads fail (low success %)</summary>
+    <p>Open <code>/log</code> and look at the error types: many <b>timeouts</b> = loose wires/breadboard or unstable power · many <b>CRC/short</b> = signal noise (long or untwisted cable, no common ground). Increase "retries" on the settings page, use twisted pair, and add a 120Ω resistor across A–B at the far end of long cables.</p></details>
+  <details><summary>The board or RS485 module gets hot</summary>
+    <p>Unplug immediately. Typical causes: reversed PSU polarity combined with common ground, module VCC/GND swapped, power wire touching A/B. Test step by step: ESP alone → add module → check polarity → add sensor (no common ground) → add common ground.</p></details>
+  <details><summary>The meter shows a negative voltage (e.g. −11.7V)</summary>
+    <p>The red probe is on the negative side. If measuring the sensor wires (red probe on brown) gives a negative value, the supply is reversed: power off and swap the wires at the PSU.</p></details>
+  <details><summary>XY-485 TXD/RXD wiring — TXD LED does not blink</summary>
+    <p>TXD (white) → D6, RXD (red) → D5. The TXD LED flashes very briefly during normal reads; run Scan on <code>/modbus</code> to see it flicker. If it still doesn't, swap D5/D6.</p></details>
+  <details><summary>ESP shows POST -1 / dashboard has no data</summary>
+    <p>Check the server is running, the URL on the ESP settings page is right (<code>http://IP:5000/api/ingest</code>), and port 5000 is allowed:</p>
+    <pre><code>netsh advfirewall firewall add rule name="WS90" dir=in action=allow protocol=TCP localport=5000</code></pre>
+    <p>(run cmd as administrator)</p></details>
+  <details><summary>Cannot open the dashboard from a phone or another PC</summary>
+    <p>Use the server PC's IP (not localhost) and allow port 5000 as above. The phone must be on the same network.</p></details>
+  <details><summary>ESP cannot join WiFi / change WiFi</summary>
+    <p>Only <b>2.4GHz</b> is supported. If it fails, the ESP opens <code>RS485-Setup-XXXX</code> for setup, or hold the FLASH button for 5 s to clear WiFi.</p></details>
+  <details><summary>Forgot the ESP web password</summary>
+    <p>Connect USB, open the serial monitor (115200) and type <code>webpass clear</code>, or <code>factory</code> to erase all settings including WiFi.</p>
+    <pre><code>tools\arduino-cli.exe monitor -p COM8 -c baudrate=115200</code></pre></details>
+  <details><summary>OTA update fails</summary>
+    <p>Check <code>http://ESP IP</code> opens, the web password is right, and no other Arduino tool is open. Otherwise use <code>flash_esp8266.bat COM8</code> over USB (settings are kept).</p></details>
+  <details><summary>Values look wrong (10× off / wrong names)</summary>
+    <p>Open "raw registers", compare with the sensor manual, and fix <code>scale</code> or <code>reg</code> in <code>rs485_map.json</code> — no restart needed.</p></details>
+  <details><summary>Accumulated rain went back to 0</summary>
+    <p>The sensor resets its rain counter when powered off (per its manual). The server computes daily rain from differences, so this is expected.</p></details>
+  <details><summary>Log times show "+123s"</summary>
+    <p>The ESP has not synced time from the internet (NTP) yet. Without internet access it shows time since boot.</p></details>
+  <details><summary>Adding a second ESP / sensor</summary>
+    <p>Flash with a new device name (e.g. <code>rs485-3</code>). The dashboard shows the most recent sender; history for a specific device is available at <code>/api/rs485/history?device=rs485-3</code>.</p></details>
+  </div>
+
+  <h2 id="en-ref">9. Reference</h2>
+  <div class="tw"><table><tr><th>Item</th><th>Value</th></tr>
+    <tr><td>Sensor</td><td>ComWinTop CWT-UWD · 4800 8N1 · address 1 · function 03 · registers 500–515</td></tr>
+    <tr><td>Slave ID / baud register</td><td>2000 (0x7D0) / 2001 (0x7D1)</td></tr>
+    <tr><td>API</td><td><code>/api/rs485/latest</code>, <code>/api/rs485/history?hours=24</code>, <code>/api/rs485/export.csv</code>, <code>POST /api/ingest</code></td></tr>
+    <tr><td>Key files</td><td><code>app.py</code>, <code>rs485_map.json</code>, <code>firmware\esp8266_rs485\</code>, <code>CLAUDE.md</code> (for further development)</td></tr></table></div>
+</section>
+
+<!-- ======================================================================= 中文 -->
+<section data-lang="zh">
+  <h2 id="zh-overview">1. 系统概述</h2>
+  <p>本系统通过 <b>ESP8266 + RS485 模块</b> 读取 <b>RS485 气象站（ComWinTop CWT-UWD）</b> 的数据，经 WiFi 发送到 <b>Flask 服务器</b>，实时存储和显示。</p>
+  <pre><code>CWT-UWD 传感器 ─A/B─ MAX485 / XY-485 ─UART─ ESP8266 ─WiFi─ 服务器 (app.py) ─ 浏览器
+                                                   └ ESP 网页（设置 / 日志 / OTA）</code></pre>
+  <ul>
+    <li><b>传感器：</b>风（风速、风向、风力）、温度、湿度、气压、PM2.5/PM10、噪声、光照、降雨、太阳辐射</li>
+    <li><b>ESP8266：</b>每 10 秒通过 Modbus RTU 读取并 POST 到 <code>/api/ingest</code></li>
+    <li><b>服务器：</b>存入 SQLite，显示卡片和历史图表，可导出 CSV</li>
+  </ul>
+
+  <h2 id="zh-wiring">2. 硬件与接线</h2>
+  <div class="note">⚠ 接线前务必断电。切勿将 12V 接到 ESP8266 的任何引脚或 RS485 模块的 TTL 侧。</div>
+  <h3>传感器线缆</h3>
+  <div class="tw"><table><tr><th>颜色</th><th>功能</th><th>连接到</th></tr>
+    <tr><td>棕色</td><td>电源 +10–30V DC</td><td>电源 +V</td></tr>
+    <tr><td>黑色</td><td>GND</td><td>电源 −V / COM（并共地到 NodeMCU G）</td></tr>
+    <tr><td>黄色</td><td>RS485 A+</td><td>模块 A</td></tr>
+    <tr><td>蓝色</td><td>RS485 B−</td><td>模块 B</td></tr></table></div>
+  <h3>方案 1：MAX485 模块（当前使用）</h3>
+  <div class="tw"><table><tr><th>MAX485</th><th>NodeMCU</th></tr>
+    <tr><td>RO</td><td>D7</td></tr><tr><td>DI</td><td>D4</td></tr><tr><td>DE</td><td>D6</td></tr><tr><td>RE</td><td>D5</td></tr>
+    <tr><td>VCC</td><td>3V（或 VIN 5V）</td></tr><tr><td>GND</td><td>G</td></tr></table></div>
+  <p>在 ESP 设置页点击 <b>"MAX485 ตามภาพ (RO D7, DI D4, DE D6, RE D5)"</b> 并保存。</p>
+  <figure><img src="/static/wiring_max485_large.png" alt="MAX485 wiring" loading="lazy"><figcaption>MAX485 接线（DE+RE 并联接 D1 也可以，选择对应的引脚预设）</figcaption></figure>
+  <h3>方案 2：XY-485 模块（自动收发）</h3>
+  <div class="tw"><table><tr><th>XY-485（白色接头）</th><th>NodeMCU</th></tr>
+    <tr><td>VCC（黄）</td><td>3V</td></tr><tr><td>TXD（白）</td><td>D6</td></tr><tr><td>RXD（红）</td><td>D5</td></tr><tr><td>GND（黑）</td><td>G</td></tr></table></div>
+  <p>XY-485 的标签以单片机为视角：<b>TXD 接 ESP 的 TX</b>。选择 <b>"XY-485"</b> 预设。</p>
+  <figure><img src="/static/wiring_large.png" alt="XY-485 wiring" loading="lazy"><figcaption>XY-485 接线</figcaption></figure>
+
+  <h2 id="zh-start">3. 快速开始</h2>
+  <h3>3.1 启动服务器（Windows）</h3>
+  <pre><code>E:
+cd \KarnDIY\ecowitt
+start_server.bat</code></pre>
+  <p>打开 <code>http://localhost:5000</code>，其他设备使用 <code>http://&lt;电脑 IP&gt;:5000</code>（需在防火墙放行 5000 端口，见常见问题）。</p>
+  <h3>3.2 首次烧录 ESP8266（USB）</h3>
+  <pre><code>flash_esp8266.bat COM8</code></pre>
+  <p>脚本会安装工具，询问 WiFi（2.4GHz）/ 服务器 IP / 设备名，然后编译并上传。<b>设备名不要重复</b>，例如 <code>rs485-1</code>、<code>rs485-2</code>。</p>
+  <h3>3.3 用手机配置 WiFi（连接失败时）</h3>
+  <ol><li>ESP 会开启名为 <code>RS485-Setup-XXXX</code> 的 WiFi</li><li>用手机连接，设置页会自动弹出（或打开 <code>http://192.168.4.1</code>）</li>
+    <li>选择 WiFi、输入密码并保存，ESP 重启后自动连接</li></ol>
+  <h3>3.4 传感器设置</h3>
+  <p>打开 <code>http://&lt;ESP IP&gt;/config</code>：地址 <b>1</b>、波特率 <b>4800</b>、功能码 <b>03</b>、起始寄存器 <b>500</b>、数量 <b>16</b>、选择与模块对应的引脚预设 → 保存 → 在状态页点击 "อ่านตอนนี้"（立即读取）。</p>
+
+  <h2 id="zh-dashboard">4. 使用仪表板</h2>
+  <ul>
+    <li><b>卡片：</b>所有数值的最新值，每 10 秒更新；绿点 = 实时</li>
+    <li><b>历史图表：</b>每个数值一张图；可选 6 小时 / 24 小时 / 7 天 / 30 天；悬停或点击查看数值</li>
+    <li><b>⬇ CSV RS485：</b>下载所选时间段数据（可用 Excel 打开）</li>
+    <li><b>⚙ ESP 设置 / 📋 Log：</b>跳转到该 ESP 的网页</li>
+    <li><b>主题 / 语言：</b>右上角（深色 / 浅色 / 暖色 · ไทย / English / 中文），浏览器会记住选择</li>
+    <li><b>原始寄存器：</b>在卡片下方展开，可与 <code>rs485_map.json</code> 对照</li>
+  </ul>
+
+  <h2 id="zh-esp">5. ESP8266 网页</h2>
+  <div class="tw"><table><tr><th>页面</th><th>用途</th></tr>
+    <tr><td><code>/</code> 状态</td><td>WiFi、最近 POST、读取成功率、引脚、最新寄存器、"立即读取"按钮</td></tr>
+    <tr><td><code>/config</code></td><td>WiFi、服务器 URL、Modbus、RX/TX/DE/RE 引脚、重试次数、网页密码、重启、清除 WiFi</td></tr>
+    <tr><td><code>/modbus</code></td><td><b>扫描</b>地址/波特率、<b>监听</b>原始数据、<b>Dump</b> 寄存器</td></tr>
+    <tr><td><code>/log</code></td><td>运行摘要、故障提示、最近日志、下载闪存日志</td></tr>
+    <tr><td><code>/update</code></td><td>上传 .bin 固件</td></tr>
+    <tr><td><code>/help</code></td><td>ESP 上的简要手册与常见问题</td></tr></table></div>
+  <p><b>FLASH 按键：</b>长按 5 秒 = 清除 WiFi 并进入设置模式。</p>
+
+  <h2 id="zh-ota">6. 通过 WiFi 更新固件（OTA）</h2>
+  <pre><code>ota_update.bat 172.22.1.178</code></pre>
+  <p>编译 <code>firmware\esp8266_rs485</code>，上传并等待 ESP 重新上线。已保存的设置（WiFi、引脚、寄存器）不会丢失。</p>
+
+  <h2 id="zh-map">7. 寄存器映射（rs485_map.json）</h2>
+  <p>每个字段定义寄存器与数值的对应关系。服务器会在 10 秒内自动重新加载。</p>
+  <pre><code>{ "name": "temperature_c", "label": {"th": "อุณหภูมิ", "en": "Temperature", "zh": "温度"},
+  "unit": "°C", "reg": 505, "scale": 0.1, "signed": true, "decimals": 1 }</code></pre>
+  <div class="tw"><table><tr><th>键</th><th>含义</th></tr>
+    <tr><td>reg</td><td>实际寄存器编号（如 505）</td></tr><tr><td>scale / offset</td><td>实际值 = 原始值 × scale + offset</td></tr>
+    <tr><td>signed</td><td>可为负数（int16）</td></tr><tr><td>words / word_order</td><td>32 位数值占 2 个寄存器（hi_lo / lo_hi）</td></tr>
+    <tr><td>color / chart / agg</td><td>线条颜色、风向用 <code>dots</code>、汇总方式 <code>avg</code>/<code>max</code>/<code>circ</code></td></tr></table></div>
+
+  <h2 id="zh-faq">8. 常见问题 / 故障排除</h2>
+  <input class="search" placeholder="🔍 搜索，例如 timeout、发热、WiFi" data-faq-search>
+  <div data-faq>
+  <details><summary>完全读不到数据，总是 "timeout (no response)"</summary>
+    <ol><li>测量棕色(+)与黑色之间电压：必须为 <b>+10–30V，不能为负</b></li>
+      <li>确认引脚预设与实际接线一致（状态页 "ขา" 一行）</li>
+      <li>交换 A 和 B（不会损坏）</li><li>共地：电源 −V → NodeMCU G</li>
+      <li>在 <code>/modbus</code> 使用扫描 / 监听查找地址和波特率</li></ol></details>
+  <details><summary>有时读取失败（成功率低）</summary>
+    <p>打开 <code>/log</code> 查看错误类型：<b>timeout</b> 多 = 接线/面包板松动或电源不稳 · <b>CRC/short</b> 多 = 信号干扰（线太长、未绞线、未共地）。可在设置页增加"重试次数"，使用双绞线，长线末端在 A–B 之间并联 120Ω 电阻。</p></details>
+  <details><summary>开发板或 RS485 模块发热</summary>
+    <p>立即断电。常见原因：电源极性接反且共地、模块 VCC/GND 接反、电源线碰到 A/B。逐步测试：仅 ESP → 加模块 → 检查极性 → 接传感器（先不共地）→ 再共地。</p></details>
+  <details><summary>万用表显示负电压（如 −11.7V）</summary>
+    <p>表笔红色接在负极一侧。如果测量传感器线（红表笔接棕色）为负值，说明电源接反：断电后在电源端交换两根线。</p></details>
+  <details><summary>XY-485 的 TXD/RXD 怎么接？TXD 灯不闪</summary>
+    <p>TXD（白）→ D6，RXD（红）→ D5。正常读取时 TXD 灯闪得很短，可在 <code>/modbus</code> 运行扫描观察快速闪烁；仍不闪则交换 D5/D6。</p></details>
+  <details><summary>ESP 显示 POST -1 / 仪表板没有数据</summary>
+    <p>确认服务器已运行，ESP 设置页中的 URL 正确（<code>http://IP:5000/api/ingest</code>），并放行 5000 端口：</p>
+    <pre><code>netsh advfirewall firewall add rule name="WS90" dir=in action=allow protocol=TCP localport=5000</code></pre>
+    <p>（以管理员身份运行 cmd）</p></details>
+  <details><summary>手机或其他电脑无法打开仪表板</summary>
+    <p>使用服务器电脑的 IP（不是 localhost），并按上面方法放行 5000 端口；手机需在同一网络。</p></details>
+  <details><summary>ESP 无法连接 WiFi / 更换 WiFi</summary>
+    <p>仅支持 <b>2.4GHz</b>。连接失败时 ESP 会开启 <code>RS485-Setup-XXXX</code> 供重新设置，或长按 FLASH 键 5 秒清除 WiFi。</p></details>
+  <details><summary>忘记 ESP 网页密码</summary>
+    <p>连接 USB，打开串口监视器（115200），输入 <code>webpass clear</code>，或输入 <code>factory</code> 清除全部设置（包括 WiFi）。</p>
+    <pre><code>tools\arduino-cli.exe monitor -p COM8 -c baudrate=115200</code></pre></details>
+  <details><summary>OTA 更新失败</summary>
+    <p>确认能打开 <code>http://ESP IP</code>、网页密码正确、没有其他 Arduino 工具占用。仍不行则用 USB 运行 <code>flash_esp8266.bat COM8</code>（设置不会丢失）。</p></details>
+  <details><summary>数值不对（差 10 倍 / 名称不符）</summary>
+    <p>展开"原始寄存器"与传感器手册对照，修改 <code>rs485_map.json</code> 中的 <code>scale</code> 或 <code>reg</code>，无需重启。</p></details>
+  <details><summary>累计降雨归零</summary>
+    <p>传感器断电后会清零降雨计数（见其手册）。服务器按差值计算每日降雨，因此属正常现象。</p></details>
+  <details><summary>日志时间显示 "+123s"</summary>
+    <p>ESP 尚未从互联网同步时间（NTP）。没有互联网时显示开机后的时间。</p></details>
+  <details><summary>添加第二个 ESP / 传感器</summary>
+    <p>使用新的设备名烧录（如 <code>rs485-3</code>）。仪表板显示最近发送数据的设备；指定设备的历史数据可通过 <code>/api/rs485/history?device=rs485-3</code> 获取。</p></details>
+  </div>
+
+  <h2 id="zh-ref">9. 参考信息</h2>
+  <div class="tw"><table><tr><th>项目</th><th>数值</th></tr>
+    <tr><td>传感器</td><td>ComWinTop CWT-UWD · 4800 8N1 · 地址 1 · 功能码 03 · 寄存器 500–515</td></tr>
+    <tr><td>从机 ID / 波特率寄存器</td><td>2000 (0x7D0) / 2001 (0x7D1)</td></tr>
+    <tr><td>API</td><td><code>/api/rs485/latest</code>、<code>/api/rs485/history?hours=24</code>、<code>/api/rs485/export.csv</code>、<code>POST /api/ingest</code></td></tr>
+    <tr><td>主要文件</td><td><code>app.py</code>、<code>rs485_map.json</code>、<code>firmware\esp8266_rs485\</code>、<code>CLAUDE.md</code>（用于后续开发）</td></tr></table></div>
+</section>
+
+  </main>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const store_ = { get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } },
+                 set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} } };
+const TITLES = { th: ['คู่มือการใช้งาน', '← Dashboard', 'สารบัญ'], en: ['User manual', '← Dashboard', 'Contents'],
+                 zh: ['使用手册', '← 仪表板', '目录'] };
+let LANG = store_.get('lang') || (navigator.language || 'en').slice(0, 2);
+if (!TITLES[LANG]) LANG = 'en';
+
+function applyLang(lang) {
+  LANG = TITLES[lang] ? lang : 'en';
+  store_.set('lang', LANG);
+  document.documentElement.lang = LANG;
+  document.querySelectorAll('section[data-lang]').forEach(s => s.classList.toggle('on', s.dataset.lang === LANG));
+  const [title, back, toc] = TITLES[LANG];
+  $('hTitle').textContent = title; $('back').textContent = back;
+  document.title = title + ' · Weather Station';
+  $('lang').value = LANG;
+  const sec = document.querySelector(`section[data-lang="${LANG}"]`);
+  $('toc').innerHTML = `<b>${toc}</b>` + [...sec.querySelectorAll('h2[id]')]
+    .map(h => `<a href="#${h.id}">${h.textContent}</a>`).join('');
+}
+function applyTheme(th) {
+  th = ['dark', 'light', 'warm'].includes(th) ? th : 'dark';
+  store_.set('theme', th);
+  document.documentElement.dataset.theme = th;
+  $('theme').value = th;
+}
+// ค้นหาใน FAQ
+document.querySelectorAll('[data-faq-search]').forEach(inp => inp.addEventListener('input', () => {
+  const q = inp.value.trim().toLowerCase();
+  inp.nextElementSibling.querySelectorAll('details').forEach(d => {
+    const hit = !q || d.textContent.toLowerCase().includes(q);
+    d.style.display = hit ? '' : 'none';
+    if (q && hit) d.open = true;
+  });
+}));
+$('lang').onchange = e => applyLang(e.target.value);
+$('theme').onchange = e => applyTheme(e.target.value);
+applyTheme(document.documentElement.dataset.theme);
+applyLang(LANG);
+// เปิด FAQ ตาม hash เช่น /help#th-faq
+if (location.hash) { const el = document.querySelector(location.hash); if (el) el.scrollIntoView(); }
+</script>
+</body>
+</html>

@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 600" font-family="system-ui, 'Noto Sans Thai', sans-serif">
+  <rect width="1000" height="600" fill="#0f1419"/>
+  <text x="24" y="38" fill="#e6edf3" font-size="20" font-weight="700">Wiring: CWT-UWD weather station → MAX485 module → NodeMCU ESP8266</text>
+  <text x="24" y="62" fill="#8b98a5" font-size="13">Firmware v2.4.0+ · web config: DE/RE pin = D1 (GPIO5) · Register start 500 · count 16 · 4800 baud · addr 1</text>
+
+  <!-- PSU -->
+  <rect x="30" y="90" width="210" height="120" rx="10" fill="#182029" stroke="#495057"/>
+  <text x="135" y="122" fill="#e6edf3" font-size="16" font-weight="700" text-anchor="middle">Power supply</text>
+  <text x="135" y="143" fill="#8b98a5" font-size="13" text-anchor="middle">12V DC (10–30V)</text>
+  <circle cx="225" cy="168" r="6" fill="#fa5252"/><text x="210" y="173" fill="#e6edf3" font-size="13" text-anchor="end">+V</text>
+  <circle cx="225" cy="193" r="6" fill="#adb5bd"/><text x="210" y="198" fill="#e6edf3" font-size="13" text-anchor="end">−V / COM</text>
+
+  <!-- Sensor -->
+  <rect x="30" y="290" width="210" height="230" rx="10" fill="#182029" stroke="#495057"/>
+  <text x="135" y="322" fill="#e6edf3" font-size="16" font-weight="700" text-anchor="middle">CWT-UWD sensor</text>
+  <text x="135" y="343" fill="#8b98a5" font-size="13" text-anchor="middle">RS485 Modbus RTU</text>
+  <g font-size="13" fill="#e6edf3" text-anchor="end">
+    <circle cx="225" cy="380" r="6" fill="#8d5524"/><text x="210" y="385">Brown = +10–30V</text>
+    <circle cx="225" cy="415" r="6" fill="#212529" stroke="#adb5bd"/><text x="210" y="420">Black = GND</text>
+    <circle cx="225" cy="450" r="6" fill="#fcc419"/><text x="210" y="455">Yellow = A+</text>
+    <circle cx="225" cy="485" r="6" fill="#339af0"/><text x="210" y="490">Blue = B−</text>
+  </g>
+
+  <!-- MAX485 -->
+  <rect x="420" y="290" width="200" height="250" rx="10" fill="#1c3a5e" stroke="#4dabf7"/>
+  <text x="520" y="320" fill="#e6edf3" font-size="16" font-weight="700" text-anchor="middle">MAX485 module</text>
+  <text x="520" y="340" fill="#a5d8ff" font-size="12" text-anchor="middle">needs DE/RE control</text>
+  <g font-size="13" fill="#e6edf3">
+    <circle cx="435" cy="450" r="6" fill="#fcc419"/><text x="448" y="455">A</text>
+    <circle cx="435" cy="485" r="6" fill="#339af0"/><text x="448" y="490">B</text>
+    <g text-anchor="end">
+      <circle cx="605" cy="370" r="6" fill="#ff8787"/><text x="592" y="375">VCC</text>
+      <circle cx="605" cy="400" r="6" fill="#ffffff"/><text x="592" y="405">RO</text>
+      <circle cx="605" cy="430" r="6" fill="#ffd43b"/><text x="592" y="435">DI</text>
+      <circle cx="605" cy="460" r="6" fill="#b197fc"/><text x="592" y="465">DE</text>
+      <circle cx="605" cy="490" r="6" fill="#b197fc"/><text x="592" y="495">RE</text>
+      <circle cx="605" cy="520" r="6" fill="#adb5bd"/><text x="592" y="525">GND</text>
+    </g>
+  </g>
+
+  <!-- NodeMCU -->
+  <rect x="770" y="290" width="200" height="250" rx="10" fill="#212529" stroke="#868e96"/>
+  <text x="870" y="320" fill="#e6edf3" font-size="16" font-weight="700" text-anchor="middle">NodeMCU ESP8266</text>
+  <text x="870" y="340" fill="#8b98a5" font-size="12" text-anchor="middle">power via USB</text>
+  <g font-size="13" fill="#e6edf3">
+    <circle cx="785" cy="370" r="6" fill="#ff8787"/><text x="798" y="375">3V</text>
+    <circle cx="785" cy="400" r="6" fill="#ffffff"/><text x="798" y="405">D5 (GPIO14) RX</text>
+    <circle cx="785" cy="430" r="6" fill="#ffd43b"/><text x="798" y="435">D6 (GPIO12) TX</text>
+    <circle cx="785" cy="475" r="6" fill="#b197fc"/><text x="798" y="480">D1 (GPIO5) DE/RE</text>
+    <circle cx="785" cy="520" r="6" fill="#adb5bd"/><text x="798" y="525">G</text>
+  </g>
+
+  <!-- Wires -->
+  <g fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M225 168 H310 V380 H225" stroke="#a0522d"/>
+    <path d="M225 193 H290 V415 H225" stroke="#868e96"/>
+    <path d="M225 450 H435" stroke="#fcc419"/>
+    <path d="M225 485 H435" stroke="#339af0"/>
+    <path d="M605 370 H785" stroke="#ff8787"/>
+    <path d="M605 400 H785" stroke="#f1f3f5"/>
+    <path d="M605 430 H785" stroke="#ffd43b"/>
+    <path d="M605 460 H660 V490 H605" stroke="#b197fc"/>
+    <path d="M660 475 H785" stroke="#b197fc"/>
+    <path d="M605 520 H785" stroke="#adb5bd"/>
+    <path d="M290 193 H340 V570 H720 V520" stroke="#868e96" stroke-dasharray="6 6" stroke-width="2.5"/>
+  </g>
+  <circle cx="660" cy="475" r="5" fill="#b197fc"/>
+  <text x="668" y="455" fill="#d0bfff" font-size="11">DE+RE bridged</text>
+  <text x="530" y="590" fill="#8b98a5" font-size="12" text-anchor="middle">common ground: PSU −V → NodeMCU G</text>
+
+  <!-- notes -->
+  <rect x="420" y="88" width="550" height="175" rx="10" fill="#2b1d0e" stroke="#e8590c"/>
+  <text x="440" y="116" fill="#ffa94d" font-size="15" font-weight="700">⚠ Check before power-on</text>
+  <g fill="#ffe8cc" font-size="13">
+    <text x="440" y="142">• Brown must be + : meter red on brown, black on black → +11.7 (no minus sign).</text>
+    <text x="440" y="165">• Never connect 12V to MAX485 VCC or any NodeMCU pin.</text>
+    <text x="440" y="188">• VCC on 3V first. If unstable, 5V works but RO→D5 needs a 1k/2k divider.</text>
+    <text x="440" y="211">• No reply? swap A↔B (harmless). Check DE/RE pin = D1 in web config.</text>
+    <text x="440" y="234">• Sensor data registers start at 500 (0x1F4), not 0.</text>
+  </g>
+</svg>
