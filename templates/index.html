@@ -4,6 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Weather Station</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#0f1419">
+<link rel="icon" href="/static/icon-192.png">
+<link rel="apple-touch-icon" href="/static/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
 <script>
   // ใช้ธีมที่บันทึกไว้ก่อนหน้าเว็บวาด (กันจอกระพริบ)
   (function () {
@@ -11,6 +16,10 @@
     try { th = localStorage.getItem('theme'); } catch (e) {}
     if (!th) th = window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
     document.documentElement.dataset.theme = th;
+    // kiosk mode: ?kiosk=1 (หรือกดปุ่ม 🖥) -> จอแสดงผลเต็มจอ ไม่มีปุ่ม
+    var k = /[?&]kiosk=1/.test(location.search);
+    try { if (!k && sessionStorage.getItem('kiosk') === '1') k = true; } catch (e) {}
+    if (k) document.documentElement.classList.add('kiosk');
   })();
 </script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.5/socket.io.min.js"></script>
@@ -105,6 +114,8 @@
     .card .value { font-size: 24px; }
     .card .value .u { font-size: 12px; }
     .card .sub { font-size: 12px; }
+    .ins { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .ins .card .value { font-size: 22px; }
     .card.wide { grid-column: span 2; flex-direction: row; gap: 10px; }
     #compass { width: 88px; height: 88px; }
     .toolbar { margin: 16px 0 8px; }
@@ -117,8 +128,33 @@
     .chart.sm { height: 200px; }
     footer { font-size: 11px; }
   }
+  /* ---- nav, offline banner, insights ---- */
+  .navlink { text-decoration: none; }
+  .navlink.btn { cursor: pointer; }
+  .offline { display: none; align-items: center; gap: 10px; background: #c92a2a; color: #fff; padding: 10px 14px;
+             border-radius: 8px; margin-bottom: 14px; font-size: 14px; font-weight: 600; }
+  .offline.on { display: flex; }
+  .offline small { font-weight: 400; opacity: .9; }
+  .ins { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; margin-bottom: 12px; }
+  .ins .card { border-left: 5px solid var(--line); }
+  .ins .card .value { font-size: 26px; }
+  .chip { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600;
+          color: #fff; margin-left: 4px; vertical-align: middle; }
+  .chip.dark { color: #1b2430; }
+  #rsSel { margin-left: 8px; }
+  /* ---- kiosk ---- */
+  html.kiosk header .hdr-right > :not(.kiosk-keep), html.kiosk .rs-raw, html.kiosk #rsCfg, html.kiosk #rsLog,
+  html.kiosk .seg a, html.kiosk footer { display: none !important; }
+  html.kiosk body { cursor: none; }
+  html.kiosk main { max-width: none; }
+  html.kiosk .card .value { font-size: 44px; }
+  html.kiosk .ins .card .value { font-size: 34px; }
+  html.kiosk .card .label { font-size: 15px; }
+  html.kiosk h1 { font-size: 24px; }
+  html.kiosk .clock { display: inline; }
+  .clock { display: none; font-size: 22px; font-variant-numeric: tabular-nums; color: var(--muted); }
   @media (max-width: 360px) {
-    .grid { grid-template-columns: 1fr; }
+    .grid, .ins { grid-template-columns: 1fr; }
     .card.wide { grid-column: span 1; }
   }
 </style>
@@ -127,6 +163,11 @@
 <header>
   <h1>🌦️ <span data-i18n="app_title">Weather Station</span> <small id="sensor"></small></h1>
   <div class="hdr-right">
+    <span class="clock kiosk-keep" id="clock"></span>
+    <a href="/summary" class="lang navlink">📊 <span data-i18n="nav_summary">สรุป</span></a>
+    <a href="/devices" class="lang navlink">📡 <span data-i18n="nav_devices">อุปกรณ์</span></a>
+    <button id="notifyBtn" class="lang navlink btn" type="button" title="">🔔</button>
+    <button id="kioskBtn" class="lang navlink btn kiosk-keep" type="button">🖥</button>
     <div class="status" id="ws90Status" style="display:none"><span class="dot" id="dot"></span><span id="statusText">…</span></div>
     <a href="/help" class="lang" style="text-decoration:none">❓ <span data-i18n="help">คู่มือ</span></a>
     <select id="theme" class="lang" aria-label="Theme">
@@ -139,6 +180,7 @@
 </header>
 
 <main>
+  <div class="offline" id="offline" role="alert">⚠ <span id="offlineText"></span></div>
   <div class="error" id="err"></div>
 
   <div class="grid" id="ws90Grid" style="display:none">
@@ -198,12 +240,15 @@
 
   <div id="rsSection" style="display:none">
     <div class="toolbar">
-      <h2><span data-i18n="rs_title">เซ็นเซอร์ RS485</span> <span class="muted" id="rsDev"></span>
+      <h2><span data-i18n="rs_title">เซ็นเซอร์ RS485</span>
+        <select id="rsSel" class="lang" aria-label="Device" style="display:none"></select>
+        <span class="muted" id="rsDev"></span>
         <a id="rsCfg" target="_blank" style="display:none;color:var(--link);font-size:13px;font-weight:400;margin-left:8px">⚙ <span data-i18n="esp_cfg">ตั้งค่า ESP</span></a>
         <a id="rsLog" target="_blank" style="display:none;color:var(--link);font-size:13px;font-weight:400;margin-left:8px">📋 Log</a></h2>
       <div class="status"><span class="dot" id="rsDot"></span><span id="rsAge">--</span></div>
     </div>
     <div class="error" id="rsErr"></div>
+    <div class="ins" id="rsIns"></div>
     <div class="grid" id="rsGrid"></div>
     <details class="rs-raw">
       <summary><span data-i18n="raw_regs">Register ดิบ (ใช้เทียบกับ rs485_map.json)</span></summary>
@@ -256,6 +301,18 @@ const I18N = {
     c_temp_hum: 'อุณหภูมิ & ความชื้น', temp_c: 'อุณหภูมิ °C', hum_pct: 'ความชื้น %', c_wind: 'ลม (km/h)',
     read_rate: 'อ่านสำเร็จ {0}%',
     help: 'คู่มือ',
+    nav_summary: 'สรุป', nav_devices: 'อุปกรณ์', kiosk: 'โหมดจอแสดงผล (กด Esc เพื่อออก)',
+    notify_on: 'เปิดการแจ้งเตือนเมื่อ ESP ขาดการติดต่อ', notify_ok: 'การแจ้งเตือนเปิดอยู่', notify_denied: 'เบราว์เซอร์ปิดการแจ้งเตือนไว้',
+    offline: '{0} ขาดการติดต่อ — ไม่ได้รับข้อมูลตั้งแต่ {1}', offline_hint: 'ตรวจไฟเลี้ยง ESP / WiFi / เปิดหน้า ESP ดู Log',
+    back_online: '{0} กลับมาออนไลน์แล้ว', notify_title: 'สถานีอากาศ',
+    aqi: 'คุณภาพอากาศ (AQI ไทย)', aqi_basis: 'เฉลี่ย 24 ชม. · หลัก {0}', aqi_partial: 'ข้อมูลยังไม่ครบ 24 ชม. ({0} ชม.)',
+    aqi_excellent: 'ดีมาก', aqi_good: 'ดี', aqi_moderate: 'ปานกลาง', aqi_unhealthy_start: 'เริ่มมีผลต่อสุขภาพ', aqi_unhealthy: 'มีผลต่อสุขภาพ',
+    heat: 'ดัชนีความร้อน', heat_normal: 'ปกติ', heat_caution: 'เฝ้าระวัง', heat_warning: 'เตือนภัย', heat_danger: 'อันตราย', heat_extreme: 'อันตรายมาก',
+    dew_short: 'จุดน้ำค้าง {0}°C',
+    forecast: 'แนวโน้มอากาศ (จากความกดอากาศ)', fc_wait: 'กำลังเก็บข้อมูล (ต้องมี ≥1 ชม.)',
+    fc_storm: 'ความกดลดเร็ว — อาจมีพายุ/ฝนหนัก', fc_rain: 'ความกดลดลง — มีโอกาสฝน', fc_steady: 'ทรงตัว — อากาศคล้ายเดิม',
+    fc_fair: 'ความกดสูงขึ้น — อากาศดีขึ้น', fc_clearing: 'ความกดสูงขึ้นเร็ว — ฟ้าเปิด/ลมแรงได้',
+    per3h: '{0} hPa / 3 ชม.', rain_card: 'ฝนวันนี้', rain_1h_s: '1 ชม.ล่าสุด {0} mm',
     avg: 'เฉลี่ย', c_rain: 'ปริมาณฝน', rain_per: 'ฝน mm/ช่วง', c_sun: 'แสง & UV', light_klux: 'แสง klux',
   },
   en: {
@@ -273,6 +330,18 @@ const I18N = {
     c_temp_hum: 'Temperature & humidity', temp_c: 'Temperature °C', hum_pct: 'Humidity %', c_wind: 'Wind (km/h)',
     read_rate: 'read OK {0}%',
     help: 'Help',
+    nav_summary: 'Summary', nav_devices: 'Devices', kiosk: 'Kiosk mode (press Esc to exit)',
+    notify_on: 'Enable alerts when an ESP goes offline', notify_ok: 'Alerts are on', notify_denied: 'Notifications are blocked by the browser',
+    offline: '{0} is offline — no data since {1}', offline_hint: 'Check ESP power / WiFi / open the ESP Log page',
+    back_online: '{0} is back online', notify_title: 'Weather station',
+    aqi: 'Air quality (Thai AQI)', aqi_basis: '24-h average · main {0}', aqi_partial: 'Less than 24 h of data ({0} h)',
+    aqi_excellent: 'Very good', aqi_good: 'Good', aqi_moderate: 'Moderate', aqi_unhealthy_start: 'Starting to affect health', aqi_unhealthy: 'Unhealthy',
+    heat: 'Heat index', heat_normal: 'Normal', heat_caution: 'Caution', heat_warning: 'Extreme caution', heat_danger: 'Danger', heat_extreme: 'Extreme danger',
+    dew_short: 'Dew point {0}°C',
+    forecast: 'Outlook (from pressure)', fc_wait: 'Collecting data (needs ≥1 h)',
+    fc_storm: 'Pressure falling fast — storm / heavy rain possible', fc_rain: 'Pressure falling — rain likely', fc_steady: 'Steady — little change',
+    fc_fair: 'Pressure rising — improving', fc_clearing: 'Pressure rising fast — clearing, may be windy',
+    per3h: '{0} hPa / 3 h', rain_card: 'Rain today', rain_1h_s: 'Last 1 h {0} mm',
     avg: 'Average', c_rain: 'Rainfall', rain_per: 'Rain mm/interval', c_sun: 'Light & UV', light_klux: 'Light klux',
   },
   zh: {
@@ -290,6 +359,18 @@ const I18N = {
     c_temp_hum: '温度与湿度', temp_c: '温度 °C', hum_pct: '湿度 %', c_wind: '风 (km/h)',
     read_rate: '读取成功 {0}%',
     help: '帮助',
+    nav_summary: '汇总', nav_devices: '设备', kiosk: '展示模式（按 Esc 退出）',
+    notify_on: 'ESP 离线时发送通知', notify_ok: '通知已开启', notify_denied: '浏览器已阻止通知',
+    offline: '{0} 已离线——自 {1} 起未收到数据', offline_hint: '检查 ESP 电源 / WiFi / 打开 ESP 日志页',
+    back_online: '{0} 已恢复在线', notify_title: '气象站',
+    aqi: '空气质量（泰国 AQI）', aqi_basis: '24 小时平均 · 首要 {0}', aqi_partial: '数据不足 24 小时（{0} 小时）',
+    aqi_excellent: '非常好', aqi_good: '好', aqi_moderate: '中等', aqi_unhealthy_start: '开始影响健康', aqi_unhealthy: '影响健康',
+    heat: '酷热指数', heat_normal: '正常', heat_caution: '注意', heat_warning: '警告', heat_danger: '危险', heat_extreme: '极度危险',
+    dew_short: '露点 {0}°C',
+    forecast: '天气趋势（依据气压）', fc_wait: '正在收集数据（需 ≥1 小时）',
+    fc_storm: '气压快速下降——可能有暴风雨', fc_rain: '气压下降——可能下雨', fc_steady: '平稳——变化不大',
+    fc_fair: '气压上升——天气转好', fc_clearing: '气压快速上升——转晴，可能有风',
+    per3h: '{0} hPa / 3 小时', rain_card: '今日降雨', rain_1h_s: '最近 1 小时 {0} mm',
     avg: '平均', c_rain: '降雨量', rain_per: '降雨 mm/区间', c_sun: '光照与紫外线', light_klux: '光照 klux',
   },
 };
@@ -477,7 +558,60 @@ socket.on('reading', msg => {
 
 // ---------------- RS485 (ESP8266)
 let rsLast = null, lastRs = null;
+const rsDevices = {};                       // device -> payload ล่าสุด
+let rsPreferred = store_.get('rsdev') || '', rsSelected = '';
+function updateRsSelect() {
+  const names = Object.keys(rsDevices).sort();
+  const sel = $('rsSel');
+  const before = rsSelected;
+  if (rsPreferred && rsDevices[rsPreferred]) rsSelected = rsPreferred;      // อุปกรณ์ที่เลือกไว้ส่งข้อมูลมาแล้ว
+  else if (!rsDevices[rsSelected]) rsSelected = names[0] || '';
+  if ((before && before !== rsSelected) || (rsSelected && rsHist.device && rsHist.device !== rsSelected)) {
+    rsHist = { fields: [], points: [] }; rsFieldKey = ''; setTimeout(loadRsHistory, 0);
+  }
+  sel.style.display = names.length > 1 ? '' : 'none';
+  const html = names.map(n => `<option value="${n}"${n === rsSelected ? ' selected' : ''}>${n}${rsDevices[n].online === false ? ' ⚠' : ''}</option>`).join('');
+  if (sel.innerHTML !== html) sel.innerHTML = html;
+}
+$('rsSel').onchange = e => {
+  rsSelected = rsPreferred = e.target.value; store_.set('rsdev', rsSelected);
+  rsHist = { fields: [], points: [] }; rsFieldKey = '';
+  renderRs(rsDevices[rsSelected]); loadRsHistory();
+};
+const chipClass = c => ['#fab005', '#3bc9db', '#40c057'].includes(c) ? 'chip dark' : 'chip';
+function insCard(color, label, value, sub) {
+  return `<div class="card" style="border-left-color:${color || 'var(--line)'}"><div class="label">${label}</div>
+    <div class="value">${value}</div><div class="sub">${sub || ''}</div></div>`;
+}
+function renderInsights(d) {
+  const ins = d.insights || {}, v = d.values || {}, out = [];
+  if (ins.aqi) {
+    const a = ins.aqi;
+    out.push(insCard(a.color, t('aqi'), `${a.aqi} <span class="${chipClass(a.color)}" style="background:${a.color}">${t(a.key)}</span>`,
+      (ins.aqi_hours < 23 ? t('aqi_partial', ins.aqi_hours) + ' · ' : '') +
+      t('aqi_basis', a.main === 'pm25' ? 'PM2.5' : 'PM10') + ` (${a.main === 'pm25' ? ins.pm25_24h : ins.pm10_24h} µg/m³)`));
+  }
+  if (v.heat_index_c != null && ins.heat) {
+    out.push(insCard(ins.heat.color, t('heat'), `${fmt(v.heat_index_c)}<span class="u">°C</span> <span class="${chipClass(ins.heat.color)}" style="background:${ins.heat.color}">${t(ins.heat.key)}</span>`,
+      v.dew_point_c != null ? t('dew_short', fmt(v.dew_point_c)) : ''));
+  }
+  if (v.pressure_hpa != null) {
+    const f = ins.forecast;
+    out.push(insCard(f ? ({ fc_storm: '#fa5252', fc_rain: '#338ced', fc_steady: 'var(--line)', fc_fair: '#40c057', fc_clearing: '#fab005' })[f.key] : null,
+      t('forecast'), f ? `${f.delta_3h > 0 ? '+' : ''}${f.delta_3h}<span class="u">hPa/3h</span>` : '--',
+      f ? t(f.key) : t('fc_wait')));
+  }
+  if (v.rain_mm != null && ins.rain_today_mm != null) {
+    out.push(insCard('var(--rain)', t('rain_card'), `${fmt(ins.rain_today_mm)}<span class="u">mm</span>`, t('rain_1h_s', fmt(ins.rain_1h_mm))));
+  }
+  $('rsIns').innerHTML = out.join('');
+}
 function renderRs(d) {
+  if (!d) return;
+  rsDevices[d.device] = d;
+  updateRsSelect();
+  updateOffline();
+  if (d.device !== rsSelected) return;
   lastRs = d;
   $('rsSection').style.display = 'block';
   rsLast = new Date(d.ts.replace(' ', 'T'));
@@ -493,8 +627,9 @@ function renderRs(d) {
   const e = $('rsErr');
   if (d.error) { e.style.display = 'block'; e.textContent = '⚠ ' + t('esp_err') + d.error; }
   else e.style.display = 'none';
+  renderInsights(d);
   const vals = d.values || {}, meta = d.meta || {};
-  $('rsGrid').innerHTML = Object.keys(vals).map(k => `
+  $('rsGrid').innerHTML = Object.keys(vals).filter(k => !['heat_index_c', 'dew_point_c'].includes(k) || !d.insights).map(k => `
     <div class="card"><div class="label">${fieldLabel(meta[k]) || k}</div>
     <div class="value">${fmtVal(vals[k], meta[k])}<span class="u">${meta[k]?.unit ?? ''}</span></div></div>`).join('')
     || `<div class="card"><div class="sub">${t('no_fields')}</div></div>`;
@@ -564,7 +699,7 @@ function drawRsCharts() {
 
 async function loadRsHistory() {
   try {
-    rsHist = await (await fetch(`/api/rs485/history?hours=${hours}`)).json();
+    rsHist = await (await fetch(`/api/rs485/history?hours=${hours}` + (rsSelected ? `&device=${encodeURIComponent(rsSelected)}` : ''))).json();
   } catch (e) { return; }
   if (!rsHist.device) { $('rsChartsEmpty').style.display = 'block'; return; }
   $('rsCsv').style.display = '';
@@ -575,7 +710,7 @@ async function loadRsHistory() {
 socket.on('rs485', d => {
   // เติมจุดล่าสุดลงกราฟแบบ realtime (ช่วงไม่เกิน 24 ชม.)
   if (d.error || !d.values || !Object.keys(d.values).length || hours > 24) return;
-  if (rsHist.device && d.device !== rsHist.device) return;
+  if (d.device !== rsSelected || (rsHist.device && d.device !== rsHist.device)) return;
   if (!rsHist.device) { loadRsHistory(); return; }
   const last = rsHist.points[rsHist.points.length - 1];
   if (last && last.ts === d.ts) return;
@@ -585,6 +720,64 @@ socket.on('rs485', d => {
   drawRsCharts();
 });
 socket.on('rs485', renderRs);
+
+// ---------------- ESP offline: แถบแดง + แจ้งเตือนเบราว์เซอร์
+function updateOffline() {
+  const off = Object.values(rsDevices).filter(d => d.online === false);
+  $('offline').classList.toggle('on', off.length > 0);
+  $('offlineText').innerHTML = off.map(d => t('offline', d.device, new Date(d.ts.replace(' ', 'T')).toLocaleString(LOCALE[LANG]))).join('<br>')
+    + (off.length ? `<br><small>${t('offline_hint')}</small>` : '');
+}
+function notify(text) {
+  try {
+    if (window.Notification && Notification.permission === 'granted') {
+      if (navigator.serviceWorker && navigator.serviceWorker.controller) {
+        navigator.serviceWorker.ready.then(r => r.showNotification(t('notify_title'), { body: text, icon: '/static/icon-192.png', tag: 'esp' }));
+      } else new Notification(t('notify_title'), { body: text, icon: '/static/icon-192.png', tag: 'esp' });
+    }
+  } catch (e) {}
+}
+socket.on('device_status', s => {
+  const d = rsDevices[s.device];
+  if (d) { d.online = s.online; updateRsSelect(); updateOffline(); }
+  notify(s.online ? t('back_online', s.device) : t('offline', s.device, s.last_seen || '?'));
+});
+function updateNotifyBtn() {
+  const b = $('notifyBtn');
+  if (!window.Notification || !window.isSecureContext) { b.style.display = 'none'; return; }
+  const p = Notification.permission;
+  b.textContent = p === 'granted' ? '🔔' : '🔕';
+  b.title = p === 'granted' ? t('notify_ok') : p === 'denied' ? t('notify_denied') : t('notify_on');
+}
+$('notifyBtn').onclick = () => { if (window.Notification) Notification.requestPermission().then(updateNotifyBtn); };
+
+// ---------------- kiosk mode
+let wakeLock = null;
+async function keepAwake() {
+  try { if ('wakeLock' in navigator && document.visibilityState === 'visible') wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
+}
+function setKiosk(on) {
+  document.documentElement.classList.toggle('kiosk', on);
+  try { sessionStorage.setItem('kiosk', on ? '1' : '0'); } catch (e) {}
+  if (on) {
+    keepAwake();
+    if (document.documentElement.requestFullscreen && !document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
+  } else if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  setTimeout(() => Object.values(rsCharts).concat(typeof cTemp !== 'undefined' ? [cTemp, cWind, cRain, cSun] : []).forEach(c => c.resize()), 200);
+}
+$('kioskBtn').onclick = () => setKiosk(!document.documentElement.classList.contains('kiosk'));
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && document.documentElement.classList.contains('kiosk')) setKiosk(false); });
+document.addEventListener('visibilitychange', () => { if (document.documentElement.classList.contains('kiosk')) keepAwake(); });
+if (document.documentElement.classList.contains('kiosk')) {
+  keepAwake();
+  setTimeout(() => location.reload(), 6 * 3600e3);     // รีโหลดทุก 6 ชม. กันหน่วยความจำบวม
+}
+setInterval(() => { $('clock').textContent = new Date().toLocaleTimeString(LOCALE[LANG], { hour: '2-digit', minute: '2-digit' }); }, 1000);
+
+// ---------------- PWA (ติดตั้งเป็นแอปบนมือถือ/เดสก์ท็อป)
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(location.hostname))) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
 // ---------------- ภาษา / ธีม
 function styleWs90Charts() {
   const title = css('--title');
@@ -615,6 +808,8 @@ function refreshAll() {
   rsFieldKey = '';
   if (rsHist.fields.length) { buildRsCharts(rsHist.fields); drawRsCharts(); }
   if (lastRs) renderRs(lastRs);
+  updateOffline(); updateNotifyBtn();
+  $('kioskBtn').title = t('kiosk');
   updateFreshness();
   updateRsAge();
 }

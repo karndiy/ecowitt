@@ -29,8 +29,12 @@ import threading
 import time
 from datetime import datetime, timedelta
 
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, jsonify, render_template, request, send_from_directory
 from flask_socketio import SocketIO
+
+import weather_calc as wc
+from integrations import MqttBridge, Uploader, Webhook
+from maintenance import Maintenance
 
 log = logging.getLogger("ws90")
 
@@ -74,30 +78,21 @@ CREATE TABLE IF NOT EXISTS rs485_readings (
     error TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_rs485_ts ON rs485_readings(device, ts);
+
+-- ข้อมูล RS485 เก่าที่ย่อเป็นรายชั่วโมงแล้ว (maintenance.py)
+CREATE TABLE IF NOT EXISTS rs485_hourly (
+    device TEXT NOT NULL,
+    ts TEXT NOT NULL,
+    n INTEGER,
+    "values" TEXT,
+    PRIMARY KEY (device, ts)
+);
 """
 
 
 # ---------------------------------------------------------------- utilities
-def dew_point(t, rh):
-    """จุดน้ำค้าง (Magnus formula)"""
-    if t is None or not rh:
-        return None
-    a, b = 17.62, 243.12
-    g = math.log(rh / 100.0) + a * t / (b + t)
-    return round(b * g / (a - g), 1)
-
-
-def heat_index(t, rh):
-    """ดัชนีความร้อน / รู้สึกเหมือน (NOAA, คำนวณใน °F แล้วแปลงกลับ)"""
-    if t is None or rh is None:
-        return None
-    if t < 27:
-        return round(t, 1)
-    f = t * 9 / 5 + 32
-    hi = (-42.379 + 2.04901523 * f + 10.14333127 * rh - 0.22475541 * f * rh
-          - 6.83783e-3 * f * f - 5.481717e-2 * rh * rh + 1.22874e-3 * f * f * rh
-          + 8.5282e-4 * f * rh * rh - 1.99e-6 * f * f * rh * rh)
-    return round((hi - 32) * 5 / 9, 1)
+dew_point = wc.dew_point
+heat_index = wc.heat_index
 
 
 def compass(deg):
@@ -304,7 +299,36 @@ def source_demo():
 
 # ---------------------------------------------------------------- RS485 (ESP8266 -> /api/ingest)
 _map_cache = {"mtime": None, "fields": []}
+_cal_cache = {"mtime": None, "data": {}}
 rs485_latest = {}          # device -> payload ล่าสุด
+device_online = {}         # device -> True/False (ตาม --stale-min)
+_insights_cache = {}       # device -> (time, insights)
+webhook = None
+mqtt = None
+uploader = None
+maint = None
+
+
+def load_calibration():
+    """calibration.json: {"*": {field: {factor, offset}}, "rs485-2": {...}} (โหลดใหม่เมื่อไฟล์เปลี่ยน)"""
+    path = cfg.calibration
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        return {}
+    if mtime != _cal_cache["mtime"]:
+        try:
+            with open(path, encoding="utf-8") as f:
+                _cal_cache["data"] = json.load(f)
+            _cal_cache["mtime"] = mtime
+        except (OSError, ValueError) as e:
+            log.error("calibration error: %s", e)
+    return _cal_cache["data"]
+
+
+def calibration_for(device):
+    data = load_calibration()
+    return {**data.get("*", {}), **data.get(device, {})}
 
 
 def load_map():
@@ -366,9 +390,52 @@ def field_meta(f):
             "chart": f.get("chart") or ("dots" if "dir" in name else "line"), "agg": agg}
 
 
+def all_fields():
+    """field ใน map + ค่าคำนวณเพิ่ม (heat index / dew point) ถ้ามีอุณหภูมิและความชื้น"""
+    fields = [field_meta(f) for f in load_map()]
+    names = {f["name"] for f in fields}
+    if {"temperature_c", "humidity"} <= names:
+        for d in wc.DERIVED_META:
+            if d["name"] not in names:
+                fields.append(field_meta(d))
+    return fields
+
+
+def compute_insights(device, max_age=60):
+    """AQI (เฉลี่ย 24 ชม.), ระดับความร้อน, แนวโน้มความกดอากาศ, ฝนวันนี้/1 ชม. (cache 60 วินาที)"""
+    now = time.time()
+    hit = _insights_cache.get(device)
+    if hit and now - hit[0] < max_age:
+        return hit[1]
+    since24 = (datetime.now() - timedelta(hours=24)).isoformat(timespec="seconds")
+    rows = store.query('SELECT ts, "values" FROM rs485_readings WHERE device = ? AND ts >= ? AND error IS NULL '
+                       'ORDER BY ts', (device, since24))
+    vals = [(r["ts"], json.loads(r["values"] or "{}")) for r in rows]
+    avg = lambda k: (lambda xs: round(sum(xs) / len(xs), 1) if xs else None)(
+        [v[k] for _, v in vals if isinstance(v.get(k), (int, float))])
+    pm25, pm10 = avg("pm25"), avg("pm10")
+    hours = 0.0
+    if vals:
+        hours = (datetime.fromisoformat(vals[-1][0]) - datetime.fromisoformat(vals[0][0])).total_seconds() / 3600
+    out = {"aqi": wc.thai_aqi(pm25, pm10), "pm25_24h": pm25, "pm10_24h": pm10, "aqi_hours": round(hours, 1)}
+    since3 = datetime.now() - timedelta(hours=3)
+    out["forecast"] = wc.pressure_trend([(datetime.fromisoformat(ts).timestamp(), v.get("pressure_hpa"))
+                                         for ts, v in vals if datetime.fromisoformat(ts) >= since3])
+    midnight = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    h1 = datetime.now() - timedelta(hours=1)
+    out["rain_today_mm"] = wc.rain_total([v.get("rain_mm") for ts, v in vals if datetime.fromisoformat(ts) >= midnight])
+    out["rain_1h_mm"] = wc.rain_total([v.get("rain_mm") for ts, v in vals if datetime.fromisoformat(ts) >= h1])
+    last = rs485_latest.get(device, {}).get("values", {})
+    out["heat"] = wc.heat_level(last.get("heat_index_c"))
+    _insights_cache[device] = (now, out)
+    return out
+
+
 def rs485_payload(row):
-    meta = {m["name"]: m for m in map(field_meta, load_map())}
-    return {**row, "meta": meta}
+    meta = {m["name"]: m for m in all_fields()}
+    dev = row.get("device")
+    return {**row, "meta": meta, "insights": compute_insights(dev) if dev else None,
+            "online": device_online.get(dev, True)}
 
 
 def _aggregate(vals, how):
@@ -395,19 +462,37 @@ def api_ingest():
     if not isinstance(regs, list) or not all(isinstance(x, int) and 0 <= x <= 0xFFFF for x in regs):
         return jsonify(ok=False, error="regs must be list of uint16"), 400
     start = int(d.get("start", 0))
-    values = decode_regs(regs, start, load_map()) if regs else {}
-    ts = datetime.now().isoformat(timespec="seconds")
     device = str(d["device"])[:64]
+    values = decode_regs(regs, start, load_map()) if regs else {}
+    if values:
+        values = wc.derive(wc.apply_calibration(values, calibration_for(device)))
     err = d.get("error")
+    now = datetime.now()
+    ts = now.isoformat(timespec="seconds")
+    # ข้อมูลย้อนหลังจากคิวของ ESP (ส่งไม่ได้ตอน server/WiFi ล่ม) -> บันทึกตามเวลาจริงที่อ่าน
+    backfill = False
+    if isinstance(d.get("ts"), (int, float)) and d["ts"] > 1_600_000_000:
+        t_read = datetime.fromtimestamp(d["ts"])
+        if abs((now - t_read).total_seconds()) > 120 and t_read < now:
+            backfill = True
+            ts = t_read.isoformat(timespec="seconds")
     with store.lock:
+        if backfill and store.conn.execute("SELECT 1 FROM rs485_readings WHERE device=? AND ts=? LIMIT 1",
+                                           (device, ts)).fetchone():
+            return jsonify(ok=True, values=values, duplicate=True)
         store.conn.execute(
             'INSERT INTO rs485_readings (ts, device, start, regs, "values", error) VALUES (?,?,?,?,?,?)',
             (ts, device, start, json.dumps(regs), json.dumps(values), err))
         store.conn.commit()
+    if backfill:
+        log.info("RS485 %s backfill %s", device, ts)
+        _insights_cache.pop(device, None)
+        return jsonify(ok=True, values=values, backfill=True)
     row = {"ts": ts, "device": device, "start": start, "regs": regs, "values": values, "error": err,
            "slave": d.get("slave"), "func": d.get("func"), "baud": d.get("baud"),
            "rssi": d.get("rssi"), "uptime": d.get("uptime"),
-           "ip": d.get("ip"), "fw": d.get("fw"), "diag": d.get("diag") if isinstance(d.get("diag"), dict) else None}
+           "ip": d.get("ip"), "fw": d.get("fw"), "diag": d.get("diag") if isinstance(d.get("diag"), dict) else None,
+           "seen": time.time(), "queue": d.get("queue")}
     prev = rs485_latest.get(device)
     if err and not regs and prev:
         # อ่านพลาด: แสดงค่าดีล่าสุดไว้ก่อน พร้อมแจ้ง error
@@ -416,7 +501,17 @@ def api_ingest():
     else:
         row["last_ok"] = ts
     rs485_latest[device] = row
-    socketio.emit("rs485", rs485_payload(row))
+    if not device_online.get(device, True):
+        mark_online(device, True)
+    device_online[device] = True
+    payload = rs485_payload(row)
+    socketio.emit("rs485", payload)
+    if mqtt and values and not err:
+        extra = {}
+        ins = payload.get("insights") or {}
+        if ins.get("aqi"):
+            extra["aqi"] = ins["aqi"]["aqi"]
+        mqtt.publish(device, values, all_fields(), extra)
     log.info("RS485 %s %s %s", device, values or regs, f"error={err}" if err else "")
     return jsonify(ok=True, values=values)
 
@@ -431,8 +526,11 @@ def _rs485_rows(hours, device):
     if not device:
         last = store.query("SELECT device FROM rs485_readings ORDER BY id DESC LIMIT 1")
         device = last[0]["device"] if last else None
-    rows = store.query('SELECT ts, "values" FROM rs485_readings WHERE ts >= ? AND device = ? AND error IS NULL '
-                       'ORDER BY id', (since, device)) if device else []
+    if not device:
+        return None, []
+    rows = store.query('SELECT ts, "values" FROM rs485_hourly WHERE ts >= ? AND device = ? ORDER BY ts', (since, device))
+    rows += store.query('SELECT ts, "values" FROM rs485_readings WHERE ts >= ? AND device = ? AND error IS NULL '
+                        'ORDER BY ts', (since, device))
     return device, rows
 
 
@@ -440,9 +538,9 @@ def _rs485_rows(hours, device):
 def api_rs485_history():
     """ค่าย้อนหลังที่แปลงแล้ว เฉลี่ยเป็นช่วงเวลาไม่เกิน ~720 จุด
     -> {device, fields:[meta...], points:[{ts, v:{name: value}}]}"""
-    hours = min(max(float(request.args.get("hours", 24)), 0.25), 24 * 31)
+    hours = min(max(float(request.args.get("hours", 24)), 0.25), 24 * 366)
     device, rows = _rs485_rows(hours, request.args.get("device"))
-    fields = [field_meta(f) for f in load_map()]
+    fields = all_fields()
     bucket = max(1, int(hours * 3600 / 720))
     groups = {}
     for r in rows:
@@ -464,7 +562,7 @@ def api_rs485_history():
 def api_rs485_export():
     hours = float(request.args.get("hours", 24))
     device, rows = _rs485_rows(hours, request.args.get("device"))
-    names = [f["name"] for f in load_map()]
+    names = [f["name"] for f in all_fields()]
     lines = [",".join(["ts", *names])]
     for r in rows:
         v = json.loads(r["values"] or "{}")
@@ -473,10 +571,228 @@ def api_rs485_export():
                               headers={"Content-Disposition": f"attachment; filename={device or 'rs485'}.csv"})
 
 
+# ---------------------------------------------------------------- offline detection
+def mark_online(device, online):
+    """เปลี่ยนสถานะ online/offline -> Socket.IO + webhook + MQTT availability"""
+    device_online[device] = online
+    last = rs485_latest.get(device, {})
+    info = {"device": device, "online": online, "last_seen": last.get("ts"), "ip": last.get("ip")}
+    log.warning("RS485 %s is %s", device, "ONLINE again" if online else f"OFFLINE (last {last.get('ts')})")
+    socketio.emit("device_status", info)
+    if webhook:
+        webhook.send("device_online" if online else "device_offline", **info)
+    if mqtt and not online:
+        mqtt.offline(device)
+
+
+def stale_watcher():
+    """ทุก 30 วิ: ESP ที่เงียบเกิน --stale-min นาที = offline"""
+    while True:
+        time.sleep(30)
+        limit = cfg.stale_min * 60
+        for dev, row in list(rs485_latest.items()):
+            seen = row.get("seen")
+            if seen is None:
+                try:
+                    seen = datetime.fromisoformat(row["ts"]).timestamp()
+                except (KeyError, ValueError, TypeError):
+                    continue
+            offline = time.time() - seen > limit
+            if offline and device_online.get(dev, True):
+                mark_online(dev, False)
+
+
+def device_list():
+    out = []
+    for dev, r in sorted(rs485_latest.items()):
+        seen = r.get("seen")
+        if seen is None:
+            try:
+                seen = datetime.fromisoformat(r["ts"]).timestamp()
+            except (KeyError, ValueError, TypeError):
+                seen = None
+        cnt = store.query("SELECT COUNT(*) AS n, SUM(error IS NOT NULL) AS e FROM rs485_readings "
+                          "WHERE device = ? AND ts >= ?",
+                          (dev, (datetime.now() - timedelta(hours=24)).isoformat(timespec="seconds")))[0]
+        out.append({"device": dev, "online": device_online.get(dev, True), "last_ts": r.get("ts"),
+                    "age_s": round(time.time() - seen) if seen else None, "ip": r.get("ip"), "fw": r.get("fw"),
+                    "rssi": r.get("rssi"), "uptime": r.get("uptime"), "diag": r.get("diag"),
+                    "queue": r.get("queue"), "error": r.get("error"),
+                    "rows_24h": cnt["n"] or 0, "errors_24h": cnt["e"] or 0})
+    return out
+
+
+# ---------------------------------------------------------------- summary
+def daily_summary(device, days):
+    """สรุปรายวัน: min/max/avg ต่อ field + ฝนรวม (รวมข้อมูลรายชั่วโมงที่ย่อแล้ว)"""
+    since = (datetime.now() - timedelta(days=days)).replace(hour=0, minute=0, second=0, microsecond=0)
+    _, rows = _rs485_rows((datetime.now() - since).total_seconds() / 3600, device)
+    fields = [f for f in all_fields() if f["agg"] != "circ"]
+    by_day = {}
+    for r in rows:
+        by_day.setdefault(r["ts"][:10], []).append(json.loads(r["values"] or "{}"))
+    out = []
+    for day in sorted(by_day):
+        vs = by_day[day]
+        rec = {"date": day, "n": len(vs)}
+        for f in fields:
+            xs = [v[f["name"]] for v in vs if isinstance(v.get(f["name"]), (int, float))]
+            if not xs:
+                continue
+            if f["name"] == "rain_mm":
+                rec["rain_total"] = wc.rain_total(xs)
+                continue
+            rec[f["name"]] = {"min": round(min(xs), f["decimals"]), "max": round(max(xs), f["decimals"]),
+                              "avg": round(sum(xs) / len(xs), f["decimals"])}
+        out.append(rec)
+    return out
+
+
+@app.route("/api/rs485/summary")
+def api_rs485_summary():
+    days = min(max(int(request.args.get("days", 31)), 1), 366)
+    device = request.args.get("device") or _rs485_rows(1, None)[0]
+    daily = daily_summary(device, days) if device else []
+    months = {}
+    for d in daily:
+        m = months.setdefault(d["date"][:7], {"month": d["date"][:7], "rain_total": 0.0, "days": 0})
+        m["rain_total"] = round(m["rain_total"] + d.get("rain_total", 0), 1)
+        m["days"] += 1
+    return jsonify(device=device, fields=[f for f in all_fields() if f["agg"] != "circ"],
+                   daily=daily, monthly=list(months.values()))
+
+
+@app.route("/api/rs485/windrose")
+def api_rs485_windrose():
+    hours = min(max(float(request.args.get("hours", 24 * 7)), 1), 24 * 366)
+    device, rows = _rs485_rows(hours, request.args.get("device"))
+    pairs = []
+    for r in rows:
+        v = json.loads(r["values"] or "{}")
+        pairs.append((v.get("wind_speed_ms"), v.get("wind_dir_deg")))
+    return jsonify(device=device, hours=hours, **wc.wind_rose(pairs))
+
+
+@app.route("/api/devices")
+def api_devices():
+    return jsonify(devices=device_list(), stale_min=cfg.stale_min)
+
+
+@app.route("/api/system")
+def api_system():
+    db_size = sum(os.path.getsize(cfg.db + ext) for ext in ("", "-wal") if os.path.exists(cfg.db + ext))
+    return jsonify(db=cfg.db, db_bytes=db_size,
+                   rows=store.query("SELECT COUNT(*) AS n FROM rs485_readings")[0]["n"],
+                   hourly_rows=store.query("SELECT COUNT(*) AS n FROM rs485_hourly")[0]["n"],
+                   maintenance=maint.last if maint else None,
+                   uploads=uploader.status if uploader else {},
+                   mqtt=bool(mqtt), webhook=bool(webhook), firmware=firmware_info())
+
+
+# ---------------------------------------------------------------- calibration API
+def _admin_ok():
+    tok = cfg.admin_token or cfg.ingest_token
+    return not tok or request.headers.get("X-Token") == tok
+
+
+@app.route("/api/calibration", methods=["GET", "POST"])
+def api_calibration():
+    if request.method == "GET":
+        return jsonify(calibration=load_calibration(), fields=[field_meta(f) for f in load_map()],
+                       protected=bool(cfg.admin_token or cfg.ingest_token))
+    if not _admin_ok():
+        return jsonify(ok=False, error="bad token"), 403
+    d = request.get_json(silent=True)
+    if not isinstance(d, dict):
+        return jsonify(ok=False, error="json object required"), 400
+    clean = {}
+    for dev, fields in d.items():
+        if not isinstance(fields, dict):
+            continue
+        cf = {}
+        for name, c in fields.items():
+            try:
+                f, o = float(c.get("factor", 1)), float(c.get("offset", 0))
+            except (AttributeError, TypeError, ValueError):
+                return jsonify(ok=False, error=f"bad value for {dev}.{name}"), 400
+            if f != 1 or o != 0:
+                cf[str(name)[:40]] = {"factor": f, "offset": o}
+        if cf:
+            clean[str(dev)[:64]] = cf
+    tmp = cfg.calibration + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(clean, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp, cfg.calibration)
+    log.info("calibration saved: %s", clean)
+    return jsonify(ok=True, calibration=clean)
+
+
+# ---------------------------------------------------------------- firmware auto-update (ESP ดึงเอง)
+def firmware_info():
+    """หา firmware_bin/esp8266_rs485-<ver>.bin ที่เวอร์ชันสูงสุด"""
+    folder = cfg.firmware_dir
+    best = None
+    try:
+        for name in os.listdir(folder):
+            if name.startswith("esp8266_rs485-") and name.endswith(".bin"):
+                ver = name[len("esp8266_rs485-"):-4]
+                if best is None or wc.version_tuple(ver) > wc.version_tuple(best[0]):
+                    best = (ver, name)
+    except OSError:
+        return None
+    if not best:
+        return None
+    path = os.path.join(folder, best[1])
+    return {"version": best[0], "file": best[1], "size": os.path.getsize(path),
+            "url": "/firmware/" + best[1]}
+
+
+@app.route("/firmware/manifest.json")
+def firmware_manifest():
+    info = firmware_info()
+    return jsonify(info or {"version": None})
+
+
+@app.route("/firmware/<path:name>")
+def firmware_file(name):
+    if not (name.startswith("esp8266_rs485-") and name.endswith(".bin")):
+        return "not found", 404
+    return send_from_directory(os.path.abspath(cfg.firmware_dir), name, mimetype="application/octet-stream")
+
+
+# ---------------------------------------------------------------- PWA
+@app.route("/manifest.webmanifest")
+def pwa_manifest():
+    return jsonify({
+        "name": "Weather Station Dashboard", "short_name": "Weather",
+        "start_url": "/?source=pwa", "display": "standalone", "background_color": "#0f1420",
+        "theme_color": "#0f1420", "icons": [
+            {"src": "/static/icon-192.png", "sizes": "192x192", "type": "image/png"},
+            {"src": "/static/icon-512.png", "sizes": "512x512", "type": "image/png"},
+            {"src": "/static/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}]}), \
+        200, {"Content-Type": "application/manifest+json"}
+
+
+@app.route("/sw.js")
+def service_worker():
+    return send_from_directory(os.path.join(app.root_path, "static"), "sw.js", mimetype="text/javascript",
+                               max_age=0)
+
+
 # ---------------------------------------------------------------- routes
 @app.route("/")
 def index():
     return render_template("index.html")
+
+
+@app.route("/summary")
+def summary_page():
+    return render_template("summary.html")
+
+
+@app.route("/devices")
+def devices_page():
+    return render_template("devices.html")
 
 
 @app.route("/help")
@@ -515,8 +831,47 @@ def on_connect():
 
 
 # ---------------------------------------------------------------- main
-def main():
-    global store, cfg
+def upload_obs():
+    """ค่าล่าสุดสำหรับ WU/Windy (None ถ้าเก่ากว่า 15 นาทีหรือ offline)"""
+    dev = cfg.upload_device or _rs485_rows(1, None)[0]
+    row = rs485_latest.get(dev)
+    if not row or not device_online.get(dev, True) or row.get("error"):
+        return None
+    try:
+        if (datetime.now() - datetime.fromisoformat(row["ts"])).total_seconds() > 900:
+            return None
+    except (KeyError, ValueError):
+        return None
+    ins = compute_insights(dev)
+    return {**row.get("values", {}), "rain_1h_mm": ins.get("rain_1h_mm"), "rain_today_mm": ins.get("rain_today_mm")}
+
+
+def source_rs485_demo():
+    """จำลอง ESP ส่ง register CWT-UWD (500–515) ทุก 10 วินาที ผ่าน test client"""
+    client = app.test_client()
+    rain = 0
+    while True:
+        h = datetime.now().hour + datetime.now().minute / 60
+        temp = 29 + 5 * math.sin((h - 9) / 24 * 2 * math.pi) + random.uniform(-0.3, 0.3)
+        rh = 70 - 20 * math.sin((h - 9) / 24 * 2 * math.pi)
+        lux = max(0, int(90000 * math.sin((h - 6) / 12 * math.pi))) if 6 < h < 18 else 0
+        if random.random() < 0.05:
+            rain += random.randint(1, 4)
+        wind = max(0, random.gauss(2.5, 1.2))
+        regs = [round(wind * 10), min(12, int(wind)), random.randint(0, 7), int(random.gauss(200, 40)) % 360,
+                round(rh * 10), round(temp * 10) & 0xFFFF, round(random.gauss(55, 3) * 10),
+                max(0, int(random.gauss(22, 6))), max(0, int(random.gauss(30, 8))),
+                round(1008 - 1.5 * math.sin(h / 12 * math.pi)), lux >> 16, lux & 0xFFFF, lux // 100, rain, 0,
+                round(lux / 126.7)]
+        client.post("/api/ingest", json={"device": "demo-485", "start": 500, "regs": regs, "rssi": -55,
+                                          "uptime": int(time.time()) % 100000, "fw": "demo", "ip": "127.0.0.1",
+                                          "diag": {"read_ok": 100, "read_fail": 1}},
+                    headers={"X-Token": cfg.ingest_token or ""})
+        time.sleep(10)
+
+
+def main(argv=None):
+    global store, cfg, webhook, mqtt, uploader, maint
     p = argparse.ArgumentParser(description="WS90 rtl_433 -> SQLite -> realtime dashboard")
     p.add_argument("--source", choices=["rtl", "stdin", "demo", "none"], default="rtl",
                    help="none = ไม่รับ WS90 (ใช้แค่ RS485 จาก ESP8266)")
@@ -529,22 +884,66 @@ def main():
     p.add_argument("--sensor-id", default=None, help="รับเฉพาะ WS90 ID นี้")
     p.add_argument("--rs485-map", default="rs485_map.json", help="ไฟล์ map register ของเซ็นเซอร์ RS485")
     p.add_argument("--ingest-token", default=None, help="ถ้าตั้ง ESP8266 ต้องส่ง header X-Token ให้ตรง")
+    p.add_argument("--admin-token", default=None, help="token สำหรับบันทึก calibration (ค่าเริ่มต้น = --ingest-token)")
+    p.add_argument("--calibration", default="calibration.json", help="ไฟล์ค่าปรับเทียบ (factor/offset)")
+    p.add_argument("--stale-min", type=float, default=5, help="ESP เงียบเกินกี่นาทีถือว่า offline")
+    p.add_argument("--alert-webhook", default=None, help="URL รับ POST JSON เมื่อ ESP offline/online")
+    p.add_argument("--keep-days", type=int, default=30, help="เก็บข้อมูล RS485 ละเอียดกี่วัน ที่เก่ากว่าย่อเป็นรายชั่วโมง (0=ไม่ย่อ)")
+    p.add_argument("--backup-dir", default="backups", help="โฟลเดอร์สำรองฐานข้อมูลรายวัน")
+    p.add_argument("--keep-backups", type=int, default=7)
+    p.add_argument("--no-maintenance", action="store_true", help="ปิดงานดูแลฐานข้อมูลอัตโนมัติ")
+    p.add_argument("--firmware-dir", default="firmware_bin", help="โฟลเดอร์ไฟล์ .bin สำหรับ ESP auto-update")
+    p.add_argument("--mqtt", default=None, help="host[:port] ของ MQTT broker (ต้อง pip install paho-mqtt)")
+    p.add_argument("--mqtt-user", default=None)
+    p.add_argument("--mqtt-password", default=None)
+    p.add_argument("--mqtt-prefix", default="ecowitt")
+    p.add_argument("--wu-id", default=None, help="Weather Underground station ID")
+    p.add_argument("--wu-key", default=None, help="Weather Underground station key")
+    p.add_argument("--windy-id", default=None, help="Windy station ID (stations.windy.com)")
+    p.add_argument("--windy-password", default=None, help="Windy station password")
+    p.add_argument("--upload-device", default=None, help="อุปกรณ์ RS485 ที่จะส่งขึ้น WU/Windy (ค่าเริ่มต้น = ล่าสุด)")
+    p.add_argument("--upload-interval", type=int, default=300, help="วินาที")
+    p.add_argument("--rs485-demo", action="store_true", help="จำลอง ESP8266 RS485 (ทดสอบโดยไม่มีฮาร์ดแวร์)")
+    p.add_argument("--log-file", default=None, help="เขียน log ลงไฟล์ (หมุนไฟล์ 5 MB x 3) เช่น logs/server.log")
     p.add_argument("-v", "--verbose", action="store_true")
-    cfg = p.parse_args()
+    cfg = p.parse_args(argv)
 
+    handlers = [logging.StreamHandler()]
+    if cfg.log_file:
+        from logging.handlers import RotatingFileHandler
+        os.makedirs(os.path.dirname(os.path.abspath(cfg.log_file)), exist_ok=True)
+        handlers.append(RotatingFileHandler(cfg.log_file, maxBytes=5_000_000, backupCount=3, encoding="utf-8"))
     logging.basicConfig(level=logging.DEBUG if cfg.verbose else logging.INFO,
-                        format="%(asctime)s %(levelname)s %(message)s")
+                        format="%(asctime)s %(levelname)s %(message)s", handlers=handlers, force=True)
     store = Store(cfg.db)
     status["source"] = cfg.source
     load_map()
     # โหลดค่า RS485 ล่าสุดจาก DB ไว้แสดงทันทีหลังรีสตาร์ท
-    for r in store.query('SELECT ts, device, start, regs, "values", error FROM rs485_readings '
-                         'WHERE id IN (SELECT MAX(id) FROM rs485_readings GROUP BY device)'):
+    # ใช้แถวที่ ts ล่าสุด (ไม่ใช่ id ล่าสุด เพราะข้อมูลย้อนหลังจากคิว ESP มี id ใหม่แต่ ts เก่า)
+    for r in store.query('SELECT r.ts, r.device, r.start, r.regs, r."values", r.error FROM rs485_readings r '
+                         'JOIN (SELECT device, MAX(ts) AS mts FROM rs485_readings GROUP BY device) m '
+                         'ON r.device = m.device AND r.ts = m.mts GROUP BY r.device'):
         rs485_latest[r["device"]] = {**r, "regs": json.loads(r["regs"] or "[]"),
                                      "values": json.loads(r["values"] or "{}"), "start": r["start"] or 0}
+    for r in rs485_latest.values():
+        device_online[r["device"]] = True     # ให้ stale_watcher ตัดสินใหม่จากเวลา ts
     if cfg.source != "none":
         target = {"rtl": source_rtl, "stdin": source_stdin, "demo": source_demo}[cfg.source]
         threading.Thread(target=target, daemon=True, name="source").start()
+    if cfg.rs485_demo:
+        threading.Thread(target=source_rs485_demo, daemon=True, name="rs485-demo").start()
+    threading.Thread(target=stale_watcher, daemon=True, name="stale").start()
+    if cfg.alert_webhook:
+        webhook = Webhook(cfg.alert_webhook)
+    if cfg.mqtt:
+        try:
+            mqtt = MqttBridge(cfg.mqtt, cfg.mqtt_user, cfg.mqtt_password, cfg.mqtt_prefix)
+        except RuntimeError as e:
+            log.error("%s", e)
+    uploader = Uploader(upload_obs, cfg.upload_interval, cfg.wu_id, cfg.wu_key, cfg.windy_id, cfg.windy_password)
+    maint = Maintenance(store, all_fields, _aggregate, cfg.keep_days, cfg.backup_dir, cfg.keep_backups)
+    if not cfg.no_maintenance:
+        maint.start()
 
     log.info("dashboard: http://%s:%d", cfg.host, cfg.port)
     socketio.run(app, host=cfg.host, port=cfg.port, allow_unsafe_werkzeug=True)

@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Devices</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/static/icon-192.png">
+<script>
+  (function () {
+    var th = null;
+    try { th = localStorage.getItem('theme'); } catch (e) {}
+    if (!th) th = window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    document.documentElement.dataset.theme = th;
+  })();
+</script>
+<style>
+  :root, :root[data-theme="dark"] { color-scheme: dark; --bg: #0f1419; --panel: #182029; --line: #263240; --text: #e6edf3; --muted: #8b98a5; --link: #74c0fc; }
+  :root[data-theme="light"] { color-scheme: light; --bg: #f4f6f9; --panel: #fff; --line: #e1e6ec; --text: #1b2430; --muted: #5b6b7b; --link: #1b64be; }
+  :root[data-theme="warm"] { color-scheme: light; --bg: #f5eee3; --panel: #fffaf2; --line: #eadfcd; --text: #3a2e23; --muted: #7c6b58; --link: #a5521b; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-family: "Noto Sans Thai", "Sarabun", system-ui, sans-serif; }
+  header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+  h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  h2 { font-size: 15px; margin: 0 0 10px; font-weight: 600; }
+  a { color: var(--link); }
+  main { padding: 16px 20px 40px; max-width: 1300px; margin: 0 auto; display: grid; gap: 12px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; overflow-x: auto; }
+  .ctl { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  select, input, button, .btn { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
+    padding: 5px 8px; font: inherit; font-size: 13px; text-decoration: none; }
+  button { cursor: pointer; }
+  button.primary { background: #1971c2; color: #fff; border-color: #1971c2; }
+  input[type=number] { width: 90px; text-align: right; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+  th, td { border-bottom: 1px solid var(--line); padding: 7px 8px; text-align: left; white-space: nowrap; }
+  th { color: var(--muted); font-weight: 600; }
+  .ok { color: #2f9e44; font-weight: 600; } .bad { color: #e03131; font-weight: 600; } .warn { color: #e8590c; font-weight: 600; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; font-size: 13px; }
+  .kv b { color: var(--muted); font-weight: 600; }
+  #msg { font-size: 13px; }
+  @media (max-width: 640px) { header { padding: 10px 12px; } main { padding: 12px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>📡 <span data-i18n="title">อุปกรณ์ &amp; ระบบ</span></h1>
+  <div class="ctl">
+    <a class="btn" href="/">← <span data-i18n="back">แดชบอร์ด</span></a>
+    <select id="lang" aria-label="Language"><option value="th">ไทย</option><option value="en">English</option><option value="zh">中文</option></select>
+  </div>
+</header>
+<main>
+  <div class="panel"><h2 data-i18n="devices">อุปกรณ์ ESP8266</h2><table id="devs"></table>
+    <p class="muted" id="fwNote"></p></div>
+  <div class="panel"><h2 data-i18n="cal">ปรับเทียบค่า (Calibration)</h2>
+    <p class="muted" data-i18n="cal_hint">ค่าใหม่ = ค่าที่อ่านได้ × ตัวคูณ + ค่าชดเชย  ใช้กับข้อมูลที่เข้ามาหลังบันทึกเท่านั้น (ข้อมูลเก่าไม่เปลี่ยน, register ดิบยังเก็บไว้)</p>
+    <div class="ctl" style="margin-bottom:10px">
+      <label><span data-i18n="apply_to">ใช้กับ</span> <select id="calDev"></select></label>
+      <label id="tokWrap" style="display:none">Token <input id="tok" type="password" autocomplete="off" style="width:140px"></label>
+      <button class="primary" id="save" data-i18n="save">บันทึก</button> <span id="msg"></span>
+    </div>
+    <table id="cal"></table></div>
+  <div class="panel"><h2 data-i18n="system">ระบบ</h2><div class="kv" id="sys"></div></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const I18N = {
+  th: { title: 'อุปกรณ์ & ระบบ', back: 'แดชบอร์ด', devices: 'อุปกรณ์ ESP8266', cal: 'ปรับเทียบค่า (Calibration)',
+    cal_hint: 'ค่าใหม่ = ค่าที่อ่านได้ × ตัวคูณ + ค่าชดเชย  ใช้กับข้อมูลที่เข้ามาหลังบันทึกเท่านั้น (ข้อมูลเก่าไม่เปลี่ยน, register ดิบยังเก็บไว้)',
+    apply_to: 'ใช้กับ', all: 'ทุกอุปกรณ์ (*)', save: 'บันทึก', system: 'ระบบ', device: 'อุปกรณ์', state: 'สถานะ',
+    online: 'ออนไลน์', offline: 'ขาดการติดต่อ', last: 'ล่าสุด', ago: '{0} ที่แล้ว', read: 'อ่านสำเร็จ', rows: 'แถว 24 ชม.',
+    queue: 'คิวค้างส่ง', links: 'ลิงก์', cfg: 'ตั้งค่า', log: 'Log', sensor: 'คำสั่งเซ็นเซอร์', field: 'ค่า', factor: 'ตัวคูณ',
+    offset: 'ค่าชดเชย', saved: '✔ บันทึกแล้ว', err: '✖ ', fw_new: 'มี firmware {0} บน server — ESP v2.8+ จะอัปเดตเองตามรอบ หรือกด "อัปเดตเดี๋ยวนี้" ในหน้า ESP',
+    fw_none: 'ยังไม่มีไฟล์ firmware ในโฟลเดอร์ firmware_bin (รัน publish_firmware.bat เพื่อเผยแพร่)', upd: '⬆ {0}',
+    db: 'ฐานข้อมูล', size: 'ขนาด', raw_rows: 'แถวดิบ RS485', hourly: 'แถวรายชั่วโมง (ย่อแล้ว)', maint: 'ดูแลฐานข้อมูลล่าสุด',
+    never: 'ยังไม่เคยรัน (รันหลังเปิด server 2 นาที)', uploads: 'ส่งข้อมูลออก', mqtt: 'MQTT', webhook: 'Webhook แจ้งเตือน',
+    on: 'เปิด', off: 'ปิด', none: 'ไม่ได้ตั้ง' },
+  en: { title: 'Devices & system', back: 'Dashboard', devices: 'ESP8266 devices', cal: 'Calibration',
+    cal_hint: 'New value = reading × factor + offset. Applies only to data received after saving (old data unchanged; raw registers are kept).',
+    apply_to: 'Apply to', all: 'All devices (*)', save: 'Save', system: 'System', device: 'Device', state: 'State',
+    online: 'Online', offline: 'Offline', last: 'Last seen', ago: '{0} ago', read: 'Read OK', rows: 'Rows 24 h',
+    queue: 'Queued', links: 'Links', cfg: 'Settings', log: 'Log', sensor: 'Sensor commands', field: 'Field', factor: 'Factor',
+    offset: 'Offset', saved: '✔ Saved', err: '✖ ', fw_new: 'Firmware {0} is on the server — ESP v2.8+ updates itself on schedule, or press "Update now" on the ESP page',
+    fw_none: 'No firmware file in firmware_bin yet (run publish_firmware.bat to publish)', upd: '⬆ {0}',
+    db: 'Database', size: 'Size', raw_rows: 'RS485 raw rows', hourly: 'Hourly rows (downsampled)', maint: 'Last maintenance',
+    never: 'Not run yet (runs 2 min after server start)', uploads: 'Uploads', mqtt: 'MQTT', webhook: 'Alert webhook',
+    on: 'On', off: 'Off', none: 'Not set' },
+  zh: { title: '设备与系统', back: '仪表板', devices: 'ESP8266 设备', cal: '校准',
+    cal_hint: '新值 = 读数 × 系数 + 偏移。仅作用于保存后收到的数据（旧数据不变，原始寄存器保留）。',
+    apply_to: '应用于', all: '所有设备 (*)', save: '保存', system: '系统', device: '设备', state: '状态',
+    online: '在线', offline: '离线', last: '最后', ago: '{0} 前', read: '读取成功', rows: '24 小时行数',
+    queue: '待发送', links: '链接', cfg: '设置', log: '日志', sensor: '传感器命令', field: '字段', factor: '系数',
+    offset: '偏移', saved: '✔ 已保存', err: '✖ ', fw_new: '服务器上有固件 {0} —— ESP v2.8+ 会定时自动更新，或在 ESP 页面点击“立即更新”',
+    fw_none: 'firmware_bin 中暂无固件文件（运行 publish_firmware.bat 发布）', upd: '⬆ {0}',
+    db: '数据库', size: '大小', raw_rows: 'RS485 原始行', hourly: '每小时行（已压缩）', maint: '最近维护',
+    never: '尚未运行（服务器启动 2 分钟后运行）', uploads: '数据上传', mqtt: 'MQTT', webhook: '告警 Webhook',
+    on: '开', off: '关', none: '未设置' },
+};
+let LANG = 'th';
+try { LANG = localStorage.getItem('lang') || (navigator.language || 'en').slice(0, 2); } catch (e) {}
+if (!I18N[LANG]) LANG = 'en';
+const t = (k, ...a) => { let s = I18N[LANG][k] ?? I18N.en[k] ?? k; a.forEach((v, i) => s = s.replace(`{${i}}`, v)); return s; };
+const fieldLabel = m => { const l = m?.label; return l && typeof l === 'object' ? (l[LANG] || l.en || l.th) : (l ?? m?.name); };
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const ver = v => String(v || '0').split('.').map(x => parseInt(x) || 0);
+const newer = (a, b) => { const x = ver(a), y = ver(b); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
+function age(s) { if (s == null) return '--'; if (s < 90) return `${s} s`; if (s < 5400) return `${Math.round(s / 60)} min`; if (s < 172800) return `${(s / 3600).toFixed(1)} h`; return `${Math.round(s / 86400)} d`; }
+
+let DEV = null, SYS = null, CAL = null, calDev = '*';
+
+function drawDevices() {
+  const fw = SYS?.firmware;
+  $('devs').innerHTML = `<tr><th>${t('device')}</th><th>${t('state')}</th><th>${t('last')}</th><th>IP</th><th>fw</th><th>WiFi</th><th>${t('read')}</th><th>${t('rows')}</th><th>${t('queue')}</th><th>${t('links')}</th></tr>` +
+    DEV.devices.map(d => {
+      const dg = d.diag || {}, tot = (dg.read_ok || 0) + (dg.read_fail || 0);
+      const rate = tot ? dg.read_ok * 100 / tot : null;
+      const ip = /^[0-9.]+$/.test(d.ip || '') ? d.ip : null;
+      return `<tr><td><b>${esc(d.device)}</b></td>
+        <td class="${d.online ? 'ok' : 'bad'}">${d.online ? '● ' + t('online') : '● ' + t('offline')}</td>
+        <td>${t('ago', age(d.age_s))}<br><span class="muted">${esc(d.last_ts)}</span></td>
+        <td>${esc(d.ip) || '--'}</td>
+        <td>${esc(d.fw) || '--'} ${fw && d.fw && newer(fw.version, d.fw) ? `<span class="warn">${t('upd', esc(fw.version))}</span>` : ''}</td>
+        <td>${d.rssi != null ? d.rssi + ' dBm' : '--'}</td>
+        <td class="${rate == null ? '' : rate >= 95 ? 'ok' : rate >= 80 ? 'warn' : 'bad'}">${rate == null ? '--' : rate.toFixed(1) + '%'}</td>
+        <td>${d.rows_24h}${d.errors_24h ? ` <span class="bad">(${d.errors_24h} err)</span>` : ''}</td>
+        <td>${d.queue ?? '--'}</td>
+        <td>${ip ? `<a href="http://${ip}/" target="_blank">${t('cfg')}</a> · <a href="http://${ip}/log" target="_blank">${t('log')}</a> · <a href="http://${ip}/sensor" target="_blank">${t('sensor')}</a>` : '--'}</td></tr>`;
+    }).join('');
+  $('fwNote').textContent = fw ? t('fw_new', fw.version) : t('fw_none');
+}
+
+function drawCal() {
+  const devs = ['*', ...DEV.devices.map(d => d.device)];
+  $('calDev').innerHTML = devs.map(d => `<option value="${esc(d)}"${d === calDev ? ' selected' : ''}>${d === '*' ? t('all') : esc(d)}</option>`).join('');
+  $('tokWrap').style.display = CAL.protected ? '' : 'none';
+  const cur = CAL.calibration[calDev] || {};
+  $('cal').innerHTML = `<tr><th>${t('field')}</th><th>${t('factor')}</th><th>${t('offset')}</th></tr>` +
+    CAL.fields.map(f => `<tr><td>${esc(fieldLabel(f))} <span class="muted">${esc(f.name)}${f.unit ? ' · ' + esc(f.unit) : ''}</span></td>
+      <td><input type="number" step="any" data-f="${esc(f.name)}" data-k="factor" value="${cur[f.name]?.factor ?? 1}"></td>
+      <td><input type="number" step="any" data-f="${esc(f.name)}" data-k="offset" value="${cur[f.name]?.offset ?? 0}"></td></tr>`).join('');
+}
+
+function drawSys() {
+  const s = SYS, m = s.maintenance;
+  const up = Object.entries(s.uploads || {}).map(([k, v]) => `${k}: <span class="${v.ok ? 'ok' : 'bad'}">${v.ok ? 'OK' : esc(v.error || v.code)}</span> (${esc(v.time)})`).join(' · ');
+  $('sys').innerHTML = [
+    [t('db'), `${esc(s.db)} · ${(s.db_bytes / 1048576).toFixed(1)} MB`],
+    [t('raw_rows'), s.rows.toLocaleString()], [t('hourly'), s.hourly_rows.toLocaleString()],
+    [t('maint'), m && m.started ? `${esc(m.started)} · ${m.ok ? '<span class="ok">OK</span>' : '<span class="bad">' + esc(m.error) + '</span>'}${m.backup ? ' · ' + esc(m.backup) : ''}` : t('never')],
+    [t('uploads'), up || t('none')], [t('mqtt'), s.mqtt ? t('on') : t('off')], [t('webhook'), s.webhook ? t('on') : t('off')],
+  ].map(([k, v]) => `<b>${k}</b><span>${v}</span>`).join('');
+}
+
+function drawAll() {
+  document.documentElement.lang = LANG;
+  document.title = t('title');
+  document.querySelectorAll('[data-i18n]').forEach(el => el.textContent = t(el.dataset.i18n));
+  $('lang').value = LANG;
+  if (DEV && SYS) drawDevices();
+  if (DEV && CAL) drawCal();
+  if (SYS) drawSys();
+}
+
+async function load() {
+  [DEV, SYS] = await Promise.all([fetch('/api/devices').then(r => r.json()), fetch('/api/system').then(r => r.json())]);
+  if (!CAL) CAL = await (await fetch('/api/calibration')).json();
+  drawAll();
+}
+$('calDev').onchange = e => { calDev = e.target.value; drawCal(); };
+$('save').onclick = async () => {
+  const cur = {};
+  document.querySelectorAll('#cal input').forEach(i => {
+    (cur[i.dataset.f] = cur[i.dataset.f] || { factor: 1, offset: 0 })[i.dataset.k] = parseFloat(i.value || (i.dataset.k === 'factor' ? 1 : 0));
+  });
+  const all = { ...CAL.calibration, [calDev]: cur };
+  const r = await fetch('/api/calibration', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Token': $('tok').value },
+                                               body: JSON.stringify(all) });
+  const j = await r.json().catch(() => ({}));
+  if (j.ok) { CAL.calibration = j.calibration; $('msg').innerHTML = `<span class="ok">${t('saved')}</span>`; drawCal(); }
+  else $('msg').innerHTML = `<span class="bad">${t('err')}${esc(j.error || r.status)}</span>`;
+};
+$('lang').onchange = e => { LANG = e.target.value; try { localStorage.setItem('lang', LANG); } catch (x) {} drawAll(); };
+drawAll();
+load();
+setInterval(load, 15000);
+</script>
+</body>
+</html>

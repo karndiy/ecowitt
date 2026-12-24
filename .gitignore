@@ -3,3 +3,9 @@ tools/
 venv/
 *.db*
 __pycache__/
+firmware_bin/
+backups/
+logs/
+calibration.json
+server_args.txt
+.pytest_cache/

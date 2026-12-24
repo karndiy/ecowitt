@@ -27,7 +27,18 @@ WS90 ))) 433.92 MHz ))) RTL-SDR → rtl_433 -F json → app.py → SQLite (ws90.
 
 | File | Purpose |
 |---|---|
-| `app.py` | Everything on the backend: argument parsing, data sources, SQLite store, Flask routes, Socket.IO |
+| `app.py` | Backend core: argument parsing, data sources, SQLite store, Flask routes, Socket.IO, offline watcher |
+| `weather_calc.py` | Pure functions (no I/O): dew point, heat index + Thai heat levels, Thai AQI (PCD 2023), pressure trend, `rain_total`, wind rose, calibration, `derive()`, `version_tuple()` |
+| `maintenance.py` | Daily DB job thread: downsample RS485 rows older than `--keep-days` into `rs485_hourly`, WAL checkpoint, sqlite backup API to `backups/`, VACUUM on Sundays |
+| `integrations.py` | Optional outputs: `Webhook` (queued POST), `MqttBridge` (paho-mqtt imported lazily, HA discovery), `Uploader` (Weather Underground + Windy v2, stdlib urllib) |
+| `templates/summary.html` | `/summary`: daily max/min temp, daily + monthly rain (Chart.js), SVG wind rose (single-hue blue ramp by speed), min/avg/max table |
+| `templates/devices.html` | `/devices`: device table (online, fw + update badge, read %, queue, links), calibration editor, system status |
+| `static/sw.js`, `static/icon-*.png` | PWA service worker (network-first, never caches `/api`, `/socket.io`, `/firmware`) and icons; manifest served by `/manifest.webmanifest` |
+| `tests/` | pytest suite (37 tests): `weather_calc`, API with Flask test client + temp DB, maintenance, firmware manifest, integrations params |
+| `.github/workflows/ci.yml` | pytest on Ubuntu (3.10, 3.12) + Windows, and arduino-cli compile of the firmware (artifact .bin) |
+| `publish_firmware.bat/.ps1` | Compile and copy to `firmware_bin/esp8266_rs485-<FW_VERSION>.bin` (keeps 3) for ESP auto-update |
+| `install_autostart.bat`, `run_server.bat`, `run_hidden.vbs` | Windows autostart via schtasks (ONLOGON, or ONSTART as SYSTEM with `system`); loop restarts the server; args from `server_args.txt`. Batch files are ASCII + CRLF on purpose (UTF-8 Thai in .bat is unreliable); `run_server.bat` uses `ping` as a delay because `timeout` fails without a console |
+| `requirements-optional.txt`, `requirements-dev.txt` | paho-mqtt (only for `--mqtt`), pytest |
 | `templates/index.html` | Single-page dashboard: vanilla JS, Chart.js 4.4.1 and socket.io 4.7.5 loaded from cdnjs |
 | `requirements.txt` | `flask>=3.0`, `flask-socketio>=5.3` |
 | `ws90.service` | systemd unit for the Pi |
@@ -69,7 +80,12 @@ Dashboard: `http://localhost:5000`
 ### CLI options
 `--source rtl|stdin|demo|none` (default `rtl`; `none` = RS485 only),
 `--rs485-map rs485_map.json`, `--ingest-token <secret>` (ESP must send header `X-Token`), `--db ws90.db`, `--host 0.0.0.0`, `--port 5000`,
-`--freq 433.92M`, `--rtl-bin rtl_433`, `--rtl-args "-d 1 -g 40"`, `--sensor-id`, `-v`.
+`--freq 433.92M`, `--rtl-bin rtl_433`, `--rtl-args "-d 1 -g 40"`, `--sensor-id`, `-v`,
+`--admin-token`, `--calibration calibration.json`, `--stale-min 5`, `--alert-webhook URL`, `--keep-days 30`, `--backup-dir backups`,
+`--keep-backups 7`, `--no-maintenance`, `--firmware-dir firmware_bin`, `--mqtt host[:port]`, `--mqtt-user`, `--mqtt-password`,
+`--mqtt-prefix ecowitt`, `--wu-id`, `--wu-key`, `--windy-id`, `--windy-password`, `--upload-device`, `--upload-interval 300`,
+`--rs485-demo` (simulated ESP posting CWT-UWD registers every 10 s through the test client), `--log-file`.
+`main(argv=None)` accepts an argv list so tests can call it (with `socketio.run` monkeypatched).
 
 ## 4. Architecture of `app.py`
 
@@ -99,9 +115,22 @@ wind_max_m_s, uvi, light_lux, flags, rain_mm, supercap_V, firmware, data, mic, r
   `name, label, unit, reg (absolute address), words 1|2, word_order hi_lo|lo_hi, signed, scale, offset, decimals`.
 - **RS485 graphs:** small multiples, one Chart.js line per field (own y-axis, no dual axis), built dynamically from the map's fields. `field_meta()` adds `color` (default from `DEFAULT_COLORS` by name: wind blue, temp orange, humid aqua, light/solar yellow, noise magenta, pm red, press violet, rain green, all from the validated dark-mode categorical palette), `chart` (`dots` for direction) and `agg`. Map fields may override `color`/`chart`/`agg`. Live points are appended on Socket.IO `rs485` for ranges ≤24 h. The WS90 cards, charts and status stay hidden until WS90 data exists.
 - **i18n + themes (dashboard):** the `I18N` dict in `templates/index.html` has `th`/`en`/`zh` (add a language by adding an object and an `<option>` in `#lang`). Static text uses `data-i18n`; dynamic text goes through `t(key, ...args)`. Map `label` may be a string or `{th, en, zh}`, resolved by `fieldLabel()`. Themes are dark (default) / light / warm via `html[data-theme]` CSS variables, applied before first paint by an inline head script. Choices are saved in localStorage (`lang`, `theme`) with try/catch. `seriesColor()` maps the server's dark-palette colors to the light column of the same validated palette in the light and warm themes (validator: no fails on #ffffff or #fffaf2; contrast WARNs are relieved by chart titles, cards and CSV). Responsive breakpoints: ≤640 px gives 2-column cards and 1-column charts, 641–1100 px gives 2 chart columns, ≤360 px gives 1-column cards.
-- Global `rs485_latest[device]`. When the ESP reports an error with no regs, the last good values are kept and the error is shown (`last_ok`).
+- Global `rs485_latest[device]`. When the ESP reports an error with no regs, the last good values are kept and the error is shown (`last_ok`). On startup it is loaded from the row with the **max ts** per device (not max id: backfilled rows have new ids but old timestamps).
+- **Ingest pipeline:** `decode_regs` → `wc.apply_calibration(values, calibration_for(device))` (`calibration.json` = `{"*": {...}, "<device>": {field: {factor, offset}}}`, mtime-cached, device overrides `*`) → `wc.derive()` adds `heat_index_c` and `dew_point_c`. Stored `values` are calibrated; `regs` stay raw.
+- **Backfill:** payload `ts` (epoch) more than 120 s in the past → row stored at that local time, deduplicated on (device, ts), not emitted live and not written to `rs485_latest`. Returns `{backfill: true}` or `{duplicate: true}`.
+- **Offline detection:** `stale_watcher()` thread every 30 s; a device silent longer than `--stale-min` → `mark_online(dev, False)` → Socket.IO `device_status`, webhook, MQTT availability offline. The next ingest marks it online. `rs485_latest[dev]["seen"]` is the wall-clock time of the last live ingest.
+- **Insights:** `compute_insights(device)` (60 s cache): Thai AQI from 24-h PM averages, `aqi_hours`, pressure trend from the last 3 h, `rain_today_mm`, `rain_1h_mm`, heat level. Included in every `rs485` payload as `insights`, plus `online`.
+- **Fields:** `all_fields()` = map fields + `DERIVED_META` (heat index, dew point) when temperature and humidity exist. Use it (not `load_map()`) for history, CSV, summary, maintenance and MQTT.
+- `_rs485_rows()` merges `rs485_hourly` (downsampled) and raw rows, ordered by ts; `/api/rs485/history` accepts up to 366 days.
+- **Dashboard additions:** insight cards (`#rsIns`), device `<select id="rsSel">` (localStorage `rsdev`, shared with `/summary`), red offline banner, 🔔 browser notifications (hidden unless `isSecureContext`, i.e. localhost/https), kiosk mode (`html.kiosk`, `?kiosk=1` or 🖥, sessionStorage, Wake Lock, reload every 6 h), PWA manifest + service worker (registers only on localhost/https).
 - ESP payload: `{"device","slave","func","baud","start","regs":[uint16...],"rssi","uptime","error":null|"text"}`.
-- **Firmware v2.7.0** (`FW_VERSION`): WiFi manager (open AP `RS485-Setup-XXXX` + DNS captive portal at 192.168.4.1 when SSID is empty or the connection fails; reboots every 5 min to retry if an SSID is set). Config lives in LittleFS `/config.txt` as key=value lines and is saved on first boot from the compiled defaults, so OTA builds don't need WiFi credentials in code. Scan is a non-blocking state machine (`startScan`/`scanStep`, one probe per `loop()`); never call `server.handleClient()` inside a handler (re-entrancy crashed v2.1.0). Web UI pages: `/` status, `/config` GET/POST, `/modbus?action=scan|sniff|dump` (sniff = non-blocking raw listener per baud: passive 2.5 s, then Modbus probe to addr 1 and 255 capturing raw bytes, with a Thai summary hint), `/api/status` JSON, `/read`, `/reboot`, `/wifireset`, `/update` (ESP8266HTTPUpdateServer). ArduinoOTA runs on port 8266 with `MDNS.enableArduino`. An optional web password (user `admin`) protects the web UI, `/update` and ArduinoOTA. Holding the FLASH button (GPIO0) for 5 s clears WiFi. The ingest payload now also has `ip` and `fw`, and the dashboard shows a "⚙ ตั้งค่า ESP" link.
+- **Firmware v2.8.0** (`FW_VERSION`), built against the real core 3.1.2: RAM 53.7 KB static, binary ~484 KB. New in 2.8.0:
+  - **Offline queue** `/queue.txt` (lines `epoch,start,r1,...`, cap 64 KB): `queueAdd()` when POST fails or WiFi is down, at most one record per `cfg.qEvery` s (default 60, config key `qevery`, 0 = off), only when NTP time is valid. `queueDrain()` sends up to 5 records per call (every 1.5 s in `loop()`) with `"ts":epoch` after a successful live POST; file offset `qPos` in RAM, file removed when done (a reboot mid-drain resends; the server dedups). Payload has `"queue": qCount`. Serial `queue`, `queue clear`.
+  - **Watchdog** `watchdog()`: re-init RS485 at 20/60/180/540… consecutive failed reads; reboot after WiFi lost > 10 min; reboot after no successful POST for `cfg.wdNet` min (default 60, key `wdnet`, 0 = off).
+  - **`/sensor` page**: `mbWriteSingle()` (func 06, echo check), `mbRaw_()` (raw frame + CRC). Read ID via 0xFF enquiry of 0x07D0–0x07D1, set ID (0x07D0), set baud code (0x07D1; ESP follows and saves), zero rain (0x6002 = 0x5A), wind zero frame `<addr> AB 01 06 01 02 00 5A A9 CD` + CRC (verified: addr 1 gives `EA FE` as in the manual), generic register write. All use `confirm()` and log persistently.
+  - **Auto update** `checkFirmware()`: GET `<server base>/firmware/manifest.json` every 6 h (first after 2 min uptime; `/fwcheck` and serial `fwcheck` force it), `versionNewer()` numeric compare, then `ESPhttpUpdate.update()`. Key `autoupd` (default 1). The server's manifest picks the highest `esp8266_rs485-<ver>.bin` in `--firmware-dir`.
+  - Large constant HTML must use `F()`; plain literals land in RAM (RODATA). Host-tested helpers: `versionNewer`, `jsonField`, the queue line parser.
+- **Firmware v2.7.0**: WiFi manager (open AP `RS485-Setup-XXXX` + DNS captive portal at 192.168.4.1 when SSID is empty or the connection fails; reboots every 5 min to retry if an SSID is set). Config lives in LittleFS `/config.txt` as key=value lines and is saved on first boot from the compiled defaults, so OTA builds don't need WiFi credentials in code. Scan is a non-blocking state machine (`startScan`/`scanStep`, one probe per `loop()`); never call `server.handleClient()` inside a handler (re-entrancy crashed v2.1.0). Web UI pages: `/` status, `/config` GET/POST, `/modbus?action=scan|sniff|dump` (sniff = non-blocking raw listener per baud: passive 2.5 s, then Modbus probe to addr 1 and 255 capturing raw bytes, with a Thai summary hint), `/api/status` JSON, `/read`, `/reboot`, `/wifireset`, `/update` (ESP8266HTTPUpdateServer). ArduinoOTA runs on port 8266 with `MDNS.enableArduino`. An optional web password (user `admin`) protects the web UI, `/update` and ArduinoOTA. Holding the FLASH button (GPIO0) for 5 s clears WiFi. The ingest payload now also has `ip` and `fw`, and the dashboard shows a "⚙ ตั้งค่า ESP" link.
 - v2.1 was compiled against the **real ESP8266 core 3.1.2** (makeEspArduino, nodemcuv2, 4M2M layout): RAM 38.5 KB/80 KB, binary about 411 KB, OTA slot about 1019 KB. It has not been run on hardware yet.
 - Keep the forward declarations (`bool saveConfig();`): not every build system auto-generates Arduino prototypes.
 - **ESP help (v2.7.0):** `/help` serves `HELP_HTML` (PROGMEM raw string, TH/EN/ZH with client-side tabs, about 10 KB) via `sendContent_P`, so it uses no RAM, plus a link to the server's `/help` derived from `cfg.server`. New serial commands: `webpass clear` (then reboot) and `factory` (erases config.txt and the logs, then reboots).
@@ -127,6 +156,14 @@ wind_max_m_s, uvi, light_lux, flags, rain_mm, supercap_V, firmware, data, mic, r
 | `GET /api/rs485/history?hours=N[&device=]` | `{device, fields:[meta], points:[{ts, v}]}`, bucketed to ≤720 points; per-field `agg` is avg, max (rain) or circ (direction, circular mean); defaults to the latest device and skips error rows |
 | `GET /api/rs485/export.csv?hours=N` | decoded RS485 rows as CSV |
 | Socket.IO `rs485` | push on every ingest |
+| Socket.IO `device_status` | `{device, online, last_seen, ip}` when a device goes offline/online |
+| `GET /api/rs485/summary?days=N[&device=]` | `{device, fields, daily:[{date, n, <field>:{min,avg,max}, rain_total}], monthly:[{month, rain_total, days}]}` |
+| `GET /api/rs485/windrose?hours=N[&device=]` | `{bins, dirs (16), pct[16][6], calm_pct, n}` |
+| `GET /api/devices` | per device: online, last_ts, age_s, ip, fw, rssi, diag, queue, rows_24h, errors_24h |
+| `GET /api/system` | db size, row counts, last maintenance, upload status, mqtt/webhook flags, firmware info |
+| `GET/POST /api/calibration` | read / replace `calibration.json` (POST needs `X-Token` if admin/ingest token set) |
+| `GET /firmware/manifest.json`, `/firmware/<bin>` | `{version, file, size, url}` for ESP auto update |
+| `GET /summary`, `/devices`, `/manifest.webmanifest`, `/sw.js` | pages / PWA |
 
 ## 5. Domain rules (important; don't break these)
 
@@ -139,7 +176,7 @@ wind_max_m_s, uvi, light_lux, flags, rain_mm, supercap_V, firmware, data, mic, r
 
 ## 6. Conventions
 
-- Keep the backend in a **single `app.py`** until it exceeds ~600 lines. After that, split into `sources.py`, `store.py` and `web.py`.
+- `app.py` is ~950 lines. Pure calculations, maintenance and integrations already live in their own modules. **Next refactor:** move `Store` to `store.py`, the WS90/RS485 sources to `sources.py`, and routes to `web.py` (keep module-level globals in one place). Put new pure logic in `weather_calc.py` with tests.
 - No build step for the frontend. Plain JS and CDN libraries from **cdnjs only**.
 - Dark theme uses the CSS variables in `:root`. Each metric has its own colour variable (`--temp`, `--hum`, `--wind`, `--gust`, `--rain`, `--uv`); reuse them.
 - Must work on both Windows and Linux. Use no shell features in `subprocess`, pass args as a list (already done via `shlex.split`), and don't hard-code paths.
@@ -147,7 +184,7 @@ wind_max_m_s, uvi, light_lux, flags, rain_mm, supercap_V, firmware, data, mic, r
 
 ## 7. Testing
 
-There is no test suite yet. Current manual checks:
+`python -m pytest` (requirements-dev.txt): 37 tests, run in CI. The `server` fixture in `tests/conftest.py` calls `app.main([...])` with a temp DB and resets module globals. Manual checks:
 1. `python app.py --source demo`, open the page, and confirm the cards update every ~9 s.
 2. Pipe sample lines through stdin, including a non-WS90 model, a garbage line and a rain-counter reset. Then check `/api/latest` with `today.rain_today`.
 
@@ -163,16 +200,18 @@ Priority order. Confirm with Karn before starting big items.
 
 0. **RS485 bring-up**: get the real register map from `dump`, fill `rs485_map.json`, add RS485 charts (history endpoint exists, no chart yet), add RS485 to CSV export. (ESP settings are now in LittleFS via web config: done in v2.)
 
-1. **pytest suite**: `Store.rain_since`, `dew_point`, `heat_index`, `compass`, `handle_packet` filtering, `/api/*` with Flask test client and a temp DB.
-2. **Data retention**: downsample rows older than 30 days into a `readings_hourly` table and VACUUM periodically.
+1. **pytest for the WS90 path**: `Store.rain_since`, `compass`, `handle_packet` filtering, `/api/latest` (the RS485 path is covered).
+2. **Data retention for WS90**: `readings` is not downsampled yet (RS485 is, via `rs485_hourly`).
 3. **Pressure**: optional BME280 on Pi I²C (`--bme280`), new `pressure_hpa` column and card. Skip it gracefully on Windows.
-4. **Alerts**: thresholds for gust, rain rate, heat index and UV → LINE Messaging API / Telegram / MQTT. Add cooldown to avoid spam.
-5. **MQTT publish** (`--mqtt host`) with Home Assistant discovery topics.
-6. **Stale-sensor detection**: server-side flag if no packet for over 5 min. Also warn on low `battery_mV` or `supercap_V`.
-7. **Daily summary page**: min/max/avg per day, monthly rain totals, and a wind rose chart.
+4. **Threshold alerts**: gust, rain rate, heat index, UV, AQI → Telegram / LINE Messaging API (offline alerts via webhook exist). Add cooldown.
+5. ~~MQTT~~ done for RS485 (`--mqtt`); WS90 readings are not published yet.
+6. ~~Stale detection~~ done for RS485; WS90 low `battery_mV` / `supercap_V` warning still open.
+7. ~~Summary page~~ done (`/summary`, RS485 only).
 8. **Production server**: replace the Werkzeug dev server (e.g. `simple-websocket` + gunicorn threads on Pi, or waitress on Windows). Optional basic auth.
 9. **Config file** (`config.toml`) instead of a long CLI.
-10. **Calibration offsets** per field (temp/humidity/rain factor) applied before insert. Keep the raw JSON in `raw`.
+10. ~~Calibration~~ done for RS485 (`calibration.json`, `/devices`); WS90 not yet.
+11. **Hardware UART** for RS485 (no rewiring: RX = UART0 swapped to GPIO13/D7, TX = Serial1 GPIO2/D4; diagram `firmware/wiring_hw_uart.svg`). Proposed to Karn, not chosen yet. Might fix the ~35% read failures if they come from SoftwareSerial timing.
+12. Firmware 2.8.0 is compiled but **not yet run on hardware**; the device is still on 2.5.1.
 
 ## 9. Don'ts
 
@@ -182,3 +221,5 @@ Priority order. Confirm with Karn before starting big items.
 - Don't commit `ws90.db`, `venv/` or `rtl_433.exe`.
 - Don't commit real WiFi credentials in the `.ino`.
 - Don't add a Modbus library to the firmware unless needed: the hand-rolled one is tested and has no dependencies.
+- Don't commit `calibration.json`, `server_args.txt`, `firmware_bin/`, `backups/` or `logs/` (runtime, in .gitignore).
+- Don't reuse a `FW_VERSION` for a different build: auto update compares versions only.

@@ -1,0 +1,2 @@
+# ติดตั้งเฉพาะเมื่อใช้ฟีเจอร์นั้น:  pip install -r requirements-optional.txt
+paho-mqtt>=1.6        # --mqtt  (Home Assistant / MQTT broker)

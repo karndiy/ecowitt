@@ -150,3 +150,55 @@ Dashboard มีกราฟย้อนหลังของทุกค่า�
 - **Server:** `http://<IP server>:5000/help` (กด ❓ คู่มือ บน dashboard) เป็นคู่มือเต็ม มีผังต่อสาย ขั้นตอนเริ่มต้น การใช้งาน และ FAQ ที่ค้นหาได้ สั่งพิมพ์หรือบันทึกเป็น PDF ได้
 - **ESP8266:** `http://<IP ESP>/help` เป็นคู่มือย่อ มีคำสั่ง Serial และ FAQ
 - ถ้าลืมรหัสผ่านหน้าเว็บของ ESP: ต่อ USB แล้วพิมพ์ `webpass clear` ใน Serial Monitor (ถ้าพิมพ์ `factory` จะล้างค่าทั้งหมด)
+
+## ฟีเจอร์ชุดใหม่ (server + firmware v2.8.0)
+
+### อัปเดตจากเวอร์ชันเดิม (ทำครั้งเดียว)
+```cmd
+:: 1) หยุด server เดิม (ปิดหน้าต่าง cmd) แล้วเปิดใหม่ เพื่อให้ฐานข้อมูลสร้างตารางใหม่อัตโนมัติ
+start_server.bat
+:: 2) อัป ESP เป็น v2.8.0 ผ่าน WiFi (ครั้งนี้ต้องระบุ IP หลังจากนี้อัปเองได้)
+ota_update.bat 172.22.1.178
+```
+ค่าที่ตั้งไว้ใน ESP (WiFi, ขา, register) ไม่หาย
+
+### Dashboard
+- **การ์ดสรุป:** AQI ไทย (เฉลี่ย 24 ชม. เกณฑ์ คพ. 2566), ดัชนีความร้อน + ระดับเตือน, แนวโน้มอากาศจากความกดอากาศ 3 ชม., ฝนวันนี้ / 1 ชม.
+- **ESP ขาดการติดต่อ > 5 นาที:** แถบแดง + แจ้งเตือนเบราว์เซอร์ (🔔 ใช้ได้เมื่อเปิดผ่าน localhost/https) + webhook (`--alert-webhook`)
+- **เลือกอุปกรณ์** เมื่อมี ESP หลายตัว
+- **🖥 โหมดจอแสดงผล** (`/?kiosk=1`) และ **ติดตั้งเป็นแอป (PWA)**
+- **📊 `/summary`:** สูงสุด/ต่ำสุดรายวัน, ฝนรายวัน/รายเดือน, กุหลาบลม, ตารางรายวัน
+- **📡 `/devices`:** สถานะ ESP ทุกตัว, ปรับเทียบค่า (factor/offset → `calibration.json`), สถานะระบบ
+
+### Server
+| ตัวเลือก | ค่าเริ่มต้น | ใช้ทำอะไร |
+|---|---|---|
+| `--stale-min` | `5` | นาทีที่ถือว่า ESP ขาดการติดต่อ |
+| `--alert-webhook` | | POST JSON เมื่อ ESP offline/online |
+| `--keep-days` | `30` | ข้อมูลเก่ากว่านี้ย่อเป็นรายชั่วโมง (0 = ไม่ย่อ) |
+| `--backup-dir` / `--keep-backups` | `backups` / `7` | สำรองฐานข้อมูลรายวัน |
+| `--no-maintenance` | | ปิดงานดูแลฐานข้อมูล |
+| `--calibration` | `calibration.json` | ไฟล์ค่าปรับเทียบ |
+| `--admin-token` | (= `--ingest-token`) | token สำหรับบันทึกค่าปรับเทียบ |
+| `--firmware-dir` | `firmware_bin` | ไฟล์ .bin สำหรับ ESP อัปเดตเอง |
+| `--mqtt host[:port]` `--mqtt-user` `--mqtt-password` `--mqtt-prefix` | | MQTT + Home Assistant discovery (`pip install -r requirements-optional.txt`) |
+| `--wu-id` `--wu-key` | | ส่งขึ้น Weather Underground |
+| `--windy-id` `--windy-password` | | ส่งขึ้น Windy (stations.windy.com) |
+| `--upload-device` `--upload-interval` | ล่าสุด / `300` | อุปกรณ์และรอบการส่ง WU/Windy |
+| `--log-file` | | เขียน log ลงไฟล์ (หมุน 5 MB × 3) |
+| `--rs485-demo` | | จำลอง ESP สำหรับทดสอบ |
+
+**เปิด server เองเมื่อเปิดเครื่อง (Windows):** `install_autostart.bat` (เมื่อ login) หรือ `install_autostart.bat system` (ตอนบูต, Run as administrator) ตัวเลือกแก้ใน `server_args.txt`, log ที่ `logs\server.log`, ยกเลิกด้วย `install_autostart.bat remove`
+
+### Firmware v2.8.0
+- **คิวออฟไลน์:** ส่งไม่ได้ → เก็บลง flash ทุก 60 วินาที (~12 ชม.) แล้วส่งย้อนหลังพร้อมเวลาจริง (ต้องมีเวลา NTP)
+- **Watchdog:** อ่านพลาดติดกัน → เริ่ม serial ใหม่ · WiFi หลุด > 10 นาที หรือส่งไม่ได้ > 60 นาที → รีบูต
+- **`/sensor`:** อ่าน/ตั้ง address, ตั้ง baud, ล้างฝนสะสม, ตั้งศูนย์ลม, เขียน register
+- **อัปเดตอัตโนมัติ:** รัน `publish_firmware.bat` บนเครื่อง server → ESP เช็คทุก 6 ชม. (หรือกด "เช็คเดี๋ยวนี้") แล้วอัปเดตเอง อย่าลืมเพิ่ม `FW_VERSION` ทุกครั้ง
+
+### ทดสอบ
+```cmd
+pip install -r requirements-dev.txt
+python -m pytest
+```
+GitHub Actions (`.github/workflows/ci.yml`) รัน pytest บน Linux/Windows และคอมไพล์ firmware ทุกครั้งที่ push

@@ -161,6 +161,10 @@ start_server.bat</code></pre>
     <li><b>⚙ ตั้งค่า ESP / 📋 Log:</b> ลิงก์ไปหน้าเว็บของ ESP ตัวนั้น</li>
     <li><b>ธีม / ภาษา:</b> มุมขวาบน (มืด / สว่าง / อบอุ่น · ไทย / English / 中文) ระบบจำไว้ในเบราว์เซอร์</li>
     <li><b>Register ดิบ:</b> กดเปิดใต้การ์ด ใช้เทียบค่าดิบกับ <code>rs485_map.json</code></li>
+    <li><b>การ์ดสรุป (แถวบน):</b> คุณภาพอากาศ AQI ไทย, ดัชนีความร้อน, แนวโน้มอากาศจากความกดอากาศ, ฝนวันนี้ (ดูหัวข้อ 8)</li>
+    <li><b>เลือกอุปกรณ์:</b> ถ้ามี ESP หลายตัว จะมีช่องเลือกข้างหัวข้อ "เซ็นเซอร์ RS485" (⚠ = ขาดการติดต่อ)</li>
+    <li><b>แถบแดงด้านบน:</b> ESP ขาดการติดต่อเกิน 5 นาที · <b>🔔</b> เปิดการแจ้งเตือนในเบราว์เซอร์ · <b>🖥</b> โหมดจอแสดงผล</li>
+    <li><b>📊 สรุป / 📡 อุปกรณ์:</b> หน้าสรุปรายวัน-รายเดือน และหน้าสถานะอุปกรณ์ + ปรับเทียบค่า</li>
   </ul>
 
   <h2 id="th-esp">5. หน้าเว็บของ ESP8266</h2>
@@ -169,6 +173,7 @@ start_server.bat</code></pre>
     <tr><td><code>/config</code> ตั้งค่า</td><td>WiFi, URL server, Modbus, ชุดขา RX/TX/DE/RE, ลองซ้ำ, รหัสผ่านหน้าเว็บ, รีบูต, ล้าง WiFi</td></tr>
     <tr><td><code>/modbus</code></td><td><b>Scan</b> หา address/baud, <b>ดักฟัง</b> ข้อมูลดิบ, <b>Dump</b> register</td></tr>
     <tr><td><code>/log</code></td><td>สรุปการทำงาน คำแนะนำแก้ปัญหา log ล่าสุด และดาวน์โหลด log ใน flash</td></tr>
+    <tr><td><code>/sensor</code> <span class="muted">v2.8</span></td><td>คำสั่งเซ็นเซอร์: อ่าน/ตั้ง address, ตั้ง baud, ล้างฝนสะสม, ตั้งศูนย์ลม, เขียน register</td></tr>
     <tr><td><code>/update</code></td><td>อัปโหลดไฟล์ .bin เพื่ออัป firmware</td></tr>
     <tr><td><code>/help</code></td><td>คู่มือย่อ + FAQ บนตัว ESP</td></tr></table></div>
   <p><b>ปุ่ม FLASH บนบอร์ด</b> กดค้าง 5 วินาที = ล้าง WiFi และเข้าโหมดตั้งค่า</p>
@@ -176,6 +181,7 @@ start_server.bat</code></pre>
   <h2 id="th-ota">6. อัปเดต firmware ผ่าน WiFi (OTA)</h2>
   <pre><code>ota_update.bat 172.22.1.178</code></pre>
   <p>สคริปต์จะคอมไพล์ <code>firmware\esp8266_rs485</code> ส่งเข้า ESP และรอจนกลับมาออนไลน์ ค่าที่ตั้งไว้ (WiFi, ขา, register) ไม่หาย</p>
+  <p>ตั้งแต่ v2.8 มีทางเลือกที่ไม่ต้องระบุ IP: รัน <code>publish_firmware.bat</code> บนเครื่อง server แล้ว ESP ทุกตัวจะอัปเดตเอง (หัวข้อ 9)</p>
 
   <h2 id="th-map">7. ปรับ register map (rs485_map.json)</h2>
   <p>แต่ละ field กำหนดว่า register ไหนแปลงเป็นค่าอะไร แก้แล้ว server โหลดใหม่เองภายใน 10 วินาที</p>
@@ -186,7 +192,59 @@ start_server.bat</code></pre>
     <tr><td>signed</td><td>ค่าติดลบได้ (int16)</td></tr><tr><td>words / word_order</td><td>ค่า 32-bit ใช้ 2 register (hi_lo / lo_hi)</td></tr>
     <tr><td>color / chart / agg</td><td>สีเส้น, <code>dots</code> สำหรับทิศ, การเฉลี่ย <code>avg</code>/<code>max</code>/<code>circ</code></td></tr></table></div>
 
-  <h2 id="th-faq">8. คำถามที่พบบ่อย / แก้ปัญหา</h2>
+  <h2 id="th-features">8. หน้าและข้อมูลใหม่บน server</h2>
+  <h3>8.1 การ์ดสรุปบน dashboard</h3>
+  <div class="tw"><table><tr><th>การ์ด</th><th>คำนวณอย่างไร</th></tr>
+    <tr><td>คุณภาพอากาศ (AQI ไทย)</td><td>ค่าเฉลี่ย PM2.5 / PM10 ย้อนหลัง 24 ชม. แปลงตามเกณฑ์กรมควบคุมมลพิษ (2566): PM2.5 0–15 ดีมาก (ฟ้า), 15.1–25 ดี (เขียว), 25.1–37.5 ปานกลาง (เหลือง), 37.6–75 เริ่มมีผลต่อสุขภาพ (ส้ม), เกิน 75 มีผลต่อสุขภาพ (แดง) ใช้ค่าที่แย่กว่าระหว่าง PM2.5 กับ PM10 ถ้าข้อมูลยังไม่ครบ 24 ชม. จะขึ้นบอก</td></tr>
+    <tr><td>ดัชนีความร้อน</td><td>"รู้สึกเหมือน" จากอุณหภูมิ + ความชื้น (สูตร NOAA) ระดับ: &lt;27 ปกติ · 27–32 เฝ้าระวัง · 32–41 เตือนภัย · 41–54 อันตราย · &gt;54 อันตรายมาก พร้อมจุดน้ำค้าง</td></tr>
+    <tr><td>แนวโน้มอากาศ</td><td>ความชันของความกดอากาศ 3 ชม. ล่าสุด: ลดเร็ว (≤ −3 hPa) อาจมีพายุ · ลด (≤ −1) มีโอกาสฝน · ทรงตัว · เพิ่มขึ้น อากาศดีขึ้น ต้องมีข้อมูลอย่างน้อย 1 ชม. เป็นการประเมินคร่าว ๆ ไม่ใช่พยากรณ์อากาศ</td></tr>
+    <tr><td>ฝนวันนี้</td><td>รวมผลต่างของฝนสะสมตั้งแต่เที่ยงคืน (ถ้าตัวนับรีเซ็ตก็ยังนับถูก) และฝน 1 ชม. ล่าสุด</td></tr></table></div>
+  <p>ดัชนีความร้อนและจุดน้ำค้างถูกเก็บเป็นค่าใหม่ของแต่ละแถวด้วย จึงมีกราฟและอยู่ใน CSV</p>
+  <h3>8.2 หน้าสรุป (📊 /summary)</h3>
+  <p>กราฟอุณหภูมิสูงสุด/ต่ำสุดรายวัน, ฝนรายวัน, ฝนรายเดือน, <b>กุหลาบลม</b> (16 ทิศ แยกสีตามความเร็ว ทิศ = ทิศที่ลมพัดมา) และตาราง ต่ำ / เฉลี่ย / สูง ของทุกค่าแต่ละวัน เลือกช่วง 7 วัน – 1 ปี สั่งพิมพ์ได้</p>
+  <h3>8.3 หน้าอุปกรณ์ (📡 /devices)</h3>
+  <ul><li>ตาราง ESP ทุกตัว: ออนไลน์/ขาดการติดต่อ, เห็นล่าสุดเมื่อไร, IP, firmware (มีป้าย ⬆ ถ้ามีเวอร์ชันใหม่บน server), WiFi, % อ่านสำเร็จ, คิวค้างส่ง และลิงก์ไปหน้าตั้งค่า / Log / คำสั่งเซ็นเซอร์</li>
+    <li><b>ปรับเทียบค่า:</b> ใส่ตัวคูณ/ค่าชดเชยต่อค่า เลือกใช้กับทุกอุปกรณ์ (*) หรือเฉพาะตัว เช่น อุณหภูมิอ่านสูงกว่าเทอร์โมมิเตอร์ 0.8°C ให้ใส่ค่าชดเชย −0.8 มีผลกับข้อมูลที่เข้ามาหลังบันทึก (เก็บใน <code>calibration.json</code>) ถ้า server ตั้ง <code>--admin-token</code> หรือ <code>--ingest-token</code> ต้องใส่ token ก่อนบันทึก</li>
+    <li>สถานะระบบ: ขนาดฐานข้อมูล, ผลการดูแลฐานข้อมูลล่าสุด, สถานะส่งข้อมูลออก (WU/Windy), MQTT, webhook</li></ul>
+  <h3>8.4 แจ้งเตือนเมื่อ ESP ขาดการติดต่อ</h3>
+  <p>ถ้า ESP ไม่ส่งข้อมูลเกิน 5 นาที (<code>--stale-min</code>) dashboard จะขึ้นแถบแดง และ:</p>
+  <ul><li><b>แจ้งเตือนเบราว์เซอร์ (🔔):</b> ใช้ได้เมื่อเปิดผ่าน <code>http://localhost:5000</code> หรือ https เท่านั้น (ข้อจำกัดของเบราว์เซอร์) เปิดจาก IP ในวง LAN ปุ่ม 🔔 จะถูกซ่อน</li>
+    <li><b>Webhook:</b> <code>--alert-webhook URL</code> server จะ POST JSON <code>{"event":"device_offline"|"device_online","device",...}</code> ใช้ต่อกับ Home Assistant, n8n, Node-RED หรือบริการส่ง LINE/Telegram</li></ul>
+  <h3>8.5 โหมดจอแสดงผล (kiosk) และติดตั้งเป็นแอป</h3>
+  <ul><li>กด 🖥 หรือเปิด <code>http://IP:5000/?kiosk=1</code> → เต็มจอ ตัวเลขใหญ่ มีนาฬิกา ซ่อนปุ่ม ซ่อนเมาส์ จอไม่ดับ (ถ้าเบราว์เซอร์รองรับ) รีโหลดเองทุก 6 ชม. กด Esc เพื่อออก เหมาะกับแท็บเล็ตเก่า/ทีวี</li>
+    <li>ติดตั้งเป็นแอป (PWA): Chrome/Edge เมนู "ติดตั้งแอป" ใช้ได้เมื่อเปิดผ่าน localhost หรือ https</li></ul>
+
+  <h2 id="th-esp28">9. ESP8266 firmware v2.8</h2>
+  <div class="tw"><table><tr><th>ฟีเจอร์</th><th>รายละเอียด</th></tr>
+    <tr><td>คิวออฟไลน์</td><td>ส่งไม่ได้ (server ปิด / WiFi หลุด) → เก็บค่าลง flash ทุก 60 วินาที (ตั้ง "คิวออฟไลน์" ได้, 0 = ปิด) ได้ประมาณ 12 ชม. เมื่อส่งได้อีกครั้งจะทยอยส่งย้อนหลังพร้อมเวลาจริงที่อ่าน กราฟจึงไม่มีช่องว่าง ต้องมีเวลาจาก NTP ก่อน (ESP ต้องเคยต่ออินเทอร์เน็ตได้หลังบูต)</td></tr>
+    <tr><td>Watchdog</td><td>อ่าน Modbus พลาดติดกัน 20 / 60 / 180… ครั้ง → เริ่มพอร์ต RS485 ใหม่ · WiFi หลุดเกิน 10 นาที → รีบูต · ส่งไม่สำเร็จนานเกิน 60 นาที (ตั้งได้, 0 = ปิด) → รีบูต ข้อมูลที่ค้างอยู่ในคิวไม่หาย</td></tr>
+    <tr><td>คำสั่งเซ็นเซอร์ <code>/sensor</code></td><td>อ่าน address/baud (ถามแบบ 0xFF) · ตั้ง address ใหม่ · ตั้ง baud (ESP เปลี่ยนตาม ถ้าอ่านไม่ได้ให้ถอดไฟเซ็นเซอร์แล้วเสียบใหม่) · ล้างฝนสะสม · ตั้งศูนย์ความเร็วลม (ครอบหัวเซ็นเซอร์ให้ลมนิ่งก่อน) · เขียน register ใด ๆ (ขั้นสูง) ทุกคำสั่งถามยืนยันก่อน</td></tr>
+    <tr><td>อัปเดตอัตโนมัติ</td><td>ESP เช็ค <code>http://server:5000/firmware/manifest.json</code> ทุก 6 ชม. (และปุ่ม "เช็คเดี๋ยวนี้" ในหน้าสถานะ) ถ้าเวอร์ชันบน server ใหม่กว่าจะดาวน์โหลดและรีบูตเอง ปิดได้ในหน้าตั้งค่า</td></tr></table></div>
+  <h3>เผยแพร่ firmware ให้ ESP อัปเดตเอง</h3>
+  <pre><code>publish_firmware.bat</code></pre>
+  <p>คอมไพล์แล้ววางไฟล์ไว้ที่ <code>firmware_bin\esp8266_rs485-&lt;เวอร์ชัน&gt;.bin</code> (เก็บ 3 เวอร์ชันล่าสุด) ต้องแก้ <code>FW_VERSION</code> ใน .ino ให้สูงขึ้นทุกครั้ง ไม่อย่างนั้น ESP จะถือว่าเป็นเวอร์ชันเดิม</p>
+  <p><b>ครั้งแรก</b> ESP ที่ยังเป็น v2.7 หรือเก่ากว่าต้องอัปเป็น v2.8 ด้วย <code>ota_update.bat 172.22.1.178</code> ก่อน หลังจากนั้นอัปเองได้</p>
+  <p>คำสั่ง Serial ใหม่: <code>queue</code>, <code>queue clear</code>, <code>fwcheck</code>, <code>set qevery|wdnet|autoupd N</code></p>
+
+  <h2 id="th-server">10. ตั้งค่า server เพิ่มเติม</h2>
+  <h3>10.1 ให้ server เปิดเองตอนเปิดเครื่อง (Windows)</h3>
+  <pre><code>install_autostart.bat          (เริ่มเมื่อ login ไม่ต้องใช้สิทธิ์ admin)
+install_autostart.bat system   (เริ่มตอนบูตก่อน login — คลิกขวา Run as administrator)
+install_autostart.bat remove   (ยกเลิก)</code></pre>
+  <p>ตัวเลือกของ server แก้ใน <code>server_args.txt</code> (บรรทัดเดียว) แล้วรีสตาร์ทเครื่องหรือปิด python ใน Task Manager (ระบบจะเปิดใหม่เองใน 10 วินาที) log อยู่ที่ <code>logs\server.log</code></p>
+  <h3>10.2 ดูแลฐานข้อมูลอัตโนมัติ</h3>
+  <p>ทุกวัน: ข้อมูล RS485 เก่ากว่า 30 วันถูกย่อเป็นค่ารายชั่วโมง (กราฟย้อนหลังยังดูได้) · สำรองฐานข้อมูลไปที่ <code>backups\</code> เก็บ 7 วัน · ล้างไฟล์ WAL · VACUUM ทุกวันอาทิตย์ ปรับด้วย <code>--keep-days</code>, <code>--keep-backups</code>, <code>--backup-dir</code> หรือปิดด้วย <code>--no-maintenance</code></p>
+  <h3>10.3 ส่งข้อมูลออก</h3>
+  <div class="tw"><table><tr><th>ปลายทาง</th><th>ตัวเลือก</th><th>หมายเหตุ</th></tr>
+    <tr><td>MQTT + Home Assistant</td><td><code>--mqtt 192.168.1.10 --mqtt-user u --mqtt-password p</code></td><td>ต้อง <code>pip install paho-mqtt</code> (อยู่ใน requirements-optional.txt) HA จะเห็นเซ็นเซอร์ทุกค่าเองผ่าน MQTT discovery topic <code>ecowitt/&lt;device&gt;/state</code></td></tr>
+    <tr><td>Weather Underground</td><td><code>--wu-id IBANGK123 --wu-key xxxx</code></td><td>ส่งทุก 5 นาที (<code>--upload-interval</code>)</td></tr>
+    <tr><td>Windy</td><td><code>--windy-id &lt;station id&gt; --windy-password &lt;password&gt;</code></td><td>สร้างสถานีที่ stations.windy.com · Windy ไม่รับค่า PM</td></tr>
+    <tr><td>Webhook แจ้งเตือน</td><td><code>--alert-webhook https://...</code></td><td>ส่งเมื่อ ESP ขาดการติดต่อ / กลับมา</td></tr></table></div>
+  <p>ถ้ามีหลายอุปกรณ์ เลือกตัวที่จะส่งขึ้น WU/Windy ด้วย <code>--upload-device rs485-2</code> ไม่ส่งถ้าข้อมูลเก่ากว่า 15 นาที</p>
+  <h3>10.4 ตัวเลือกอื่น</h3>
+  <p><code>--stale-min 5</code> นาทีที่ถือว่าขาดการติดต่อ · <code>--calibration calibration.json</code> · <code>--firmware-dir firmware_bin</code> · <code>--log-file logs\server.log</code> · <code>--rs485-demo</code> จำลอง ESP สำหรับทดสอบ</p>
+
+  <h2 id="th-faq">11. คำถามที่พบบ่อย / แก้ปัญหา</h2>
   <input class="search" placeholder="🔍 ค้นหาปัญหา เช่น timeout, ร้อน, WiFi" data-faq-search>
   <div data-faq>
   <details><summary>อ่านค่าไม่ได้เลย ขึ้น timeout (no response) ทุกครั้ง</summary>
@@ -222,14 +280,24 @@ start_server.bat</code></pre>
   <details><summary>เวลาใน log เป็น "+123s"</summary>
     <p>ESP ยังไม่ได้ sync เวลาจากอินเทอร์เน็ต (NTP) — ต้องมีอินเทอร์เน็ต ถ้าวงแลนไม่มีอินเทอร์เน็ตจะแสดงเป็นเวลานับจากบูต</p></details>
   <details><summary>เพิ่ม ESP / เซ็นเซอร์ตัวที่ 2</summary>
-    <p>แฟลชด้วยชื่ออุปกรณ์ใหม่ (เช่น <code>rs485-3</code>) dashboard แสดงตัวที่ส่งข้อมูลล่าสุด กราฟเลือกตามชื่ออุปกรณ์ได้ผ่าน <code>/api/rs485/history?device=rs485-3</code></p></details>
+    <p>แฟลชด้วยชื่ออุปกรณ์ใหม่ (เช่น <code>rs485-3</code>) dashboard จะมีช่องเลือกอุปกรณ์ข้างหัวข้อ "เซ็นเซอร์ RS485" และหน้า 📡 อุปกรณ์ แสดงทุกตัว</p></details>
+  <details><summary>ปุ่ม 🔔 ไม่มี / ไม่มีการแจ้งเตือนเด้งขึ้น</summary>
+    <p>เบราว์เซอร์อนุญาตการแจ้งเตือนเฉพาะหน้าที่เปิดผ่าน <code>localhost</code> หรือ https เปิดจาก IP เช่น <code>172.22.1.109</code> จะใช้ได้แค่แถบแดง ถ้าต้องการแจ้งเตือนเข้ามือถือให้ใช้ <code>--alert-webhook</code> ต่อกับบริการส่ง LINE/Telegram หรือ Home Assistant</p></details>
+  <details><summary>AQI ไม่ตรงกับ Air4Thai</summary>
+    <p>การ์ดใช้ค่าเฉลี่ย 24 ชม. ของเซ็นเซอร์ตัวเอง (เซ็นเซอร์ PM แบบเลเซอร์ราคาประหยัด ความชื้นสูงทำให้อ่านสูงกว่าจริงได้) ส่วน Air4Thai ใช้เครื่องมาตรฐานของกรมควบคุมมลพิษ ใช้ดูแนวโน้มได้ แต่ไม่ใช่ค่าทางการ ปรับเทียบได้ที่หน้า 📡 อุปกรณ์</p></details>
+  <details><summary>ESP รีบูตทุก 1 ชม.</summary>
+    <p>เป็น watchdog เมื่อส่งข้อมูลไม่สำเร็จเกิน 60 นาที (เช่น server ปิดอยู่) ข้อมูลยังเก็บในคิว ไม่หาย ถ้าปิด server นาน ๆ เป็นปกติ ตั้ง "Watchdog" = 0 ที่หน้าตั้งค่าเพื่อปิด</p></details>
+  <details><summary>ข้อมูลช่วงที่ server ปิดไม่ขึ้นกราฟ</summary>
+    <p>ต้องใช้ firmware v2.8 และ ESP ต้องมีเวลาจาก NTP (ต่ออินเทอร์เน็ตได้) ดูบรรทัด "คิวออฟไลน์" ในหน้าสถานะของ ESP ข้อมูลย้อนหลังเก็บทุก 60 วินาที (ไม่ใช่ทุก 10 วินาที) จึงละเอียดน้อยกว่าปกติ</p></details>
+  <details><summary>ESP ไม่อัปเดต firmware เอง</summary>
+    <p>เช็คว่า ESP เป็น v2.8 ขึ้นไป, เปิด "อัปเดตอัตโนมัติ", เปิด <code>http://server:5000/firmware/manifest.json</code> แล้วเห็นเวอร์ชันใหม่กว่าของ ESP และ URL server ในหน้าตั้งค่า ESP ถูกต้อง กด "เช็คเดี๋ยวนี้" แล้วดูผลในหน้าสถานะ/Log</p></details>
   </div>
 
-  <h2 id="th-ref">9. ข้อมูลอ้างอิง</h2>
+  <h2 id="th-ref">12. ข้อมูลอ้างอิง</h2>
   <div class="tw"><table><tr><th>รายการ</th><th>ค่า</th></tr>
     <tr><td>เซ็นเซอร์</td><td>ComWinTop CWT-UWD · 4800 8N1 · address 1 · function 03 · register 500–515</td></tr>
     <tr><td>Slave ID / baud register</td><td>2000 (0x7D0) / 2001 (0x7D1)</td></tr>
-    <tr><td>API</td><td><code>/api/rs485/latest</code>, <code>/api/rs485/history?hours=24</code>, <code>/api/rs485/export.csv</code>, <code>POST /api/ingest</code></td></tr>
+    <tr><td>API</td><td><code>/api/rs485/latest</code>, <code>/api/rs485/history?hours=24</code>, <code>/api/rs485/export.csv</code>, <code>/api/rs485/summary</code>, <code>/api/rs485/windrose</code>, <code>/api/devices</code>, <code>/api/system</code>, <code>/api/calibration</code>, <code>/firmware/manifest.json</code>, <code>POST /api/ingest</code></td></tr>
     <tr><td>ไฟล์สำคัญ</td><td><code>app.py</code>, <code>rs485_map.json</code>, <code>firmware\esp8266_rs485\</code>, <code>CLAUDE.md</code> (สำหรับพัฒนาต่อ)</td></tr></table></div>
 </section>
 
@@ -288,6 +356,10 @@ start_server.bat</code></pre>
     <li><b>⚙ ESP settings / 📋 Log:</b> links to that ESP's web pages</li>
     <li><b>Theme / language:</b> top right (Dark / Light / Warm · ไทย / English / 中文), remembered by the browser</li>
     <li><b>Raw registers:</b> expand under the cards to compare raw values with <code>rs485_map.json</code></li>
+    <li><b>Insight cards (top row):</b> Thai AQI, heat index, pressure-based outlook, rain today (see section 8)</li>
+    <li><b>Device picker:</b> with several ESPs a selector appears next to "RS485 sensor" (⚠ = offline)</li>
+    <li><b>Red banner:</b> an ESP has been silent for over 5 min · <b>🔔</b> browser alerts · <b>🖥</b> kiosk mode</li>
+    <li><b>📊 Summary / 📡 Devices:</b> daily/monthly summary page, and device status + calibration page</li>
   </ul>
 
   <h2 id="en-esp">5. ESP8266 web pages</h2>
@@ -296,6 +368,7 @@ start_server.bat</code></pre>
     <tr><td><code>/config</code></td><td>WiFi, server URL, Modbus, RX/TX/DE/RE pins, retries, web password, reboot, WiFi reset</td></tr>
     <tr><td><code>/modbus</code></td><td><b>Scan</b> for address/baud, <b>sniff</b> raw bytes, <b>dump</b> registers</td></tr>
     <tr><td><code>/log</code></td><td>Health summary, troubleshooting hints, recent log, flash log download</td></tr>
+    <tr><td><code>/sensor</code> <span class="muted">v2.8</span></td><td>Sensor commands: read/set address, set baud, zero rain, wind zero calibration, write a register</td></tr>
     <tr><td><code>/update</code></td><td>Upload a .bin firmware file</td></tr>
     <tr><td><code>/help</code></td><td>Short manual + FAQ on the ESP itself</td></tr></table></div>
   <p><b>FLASH button:</b> hold 5 s = clear WiFi and enter setup mode.</p>
@@ -303,6 +376,7 @@ start_server.bat</code></pre>
   <h2 id="en-ota">6. Firmware update over WiFi (OTA)</h2>
   <pre><code>ota_update.bat 172.22.1.178</code></pre>
   <p>Compiles <code>firmware\esp8266_rs485</code>, uploads it and waits until the ESP is back. Saved settings (WiFi, pins, registers) are kept.</p>
+  <p>From v2.8 there is a way without an IP address: run <code>publish_firmware.bat</code> on the server PC and every ESP updates itself (section 9).</p>
 
   <h2 id="en-map">7. Register map (rs485_map.json)</h2>
   <p>Each field maps a register to a value. The server reloads the file automatically within 10 s.</p>
@@ -313,7 +387,59 @@ start_server.bat</code></pre>
     <tr><td>signed</td><td>Can be negative (int16)</td></tr><tr><td>words / word_order</td><td>32-bit value over 2 registers (hi_lo / lo_hi)</td></tr>
     <tr><td>color / chart / agg</td><td>Line colour, <code>dots</code> for direction, averaging <code>avg</code>/<code>max</code>/<code>circ</code></td></tr></table></div>
 
-  <h2 id="en-faq">8. FAQ / troubleshooting</h2>
+  <h2 id="en-features">8. New server pages and data</h2>
+  <h3>8.1 Insight cards on the dashboard</h3>
+  <div class="tw"><table><tr><th>Card</th><th>How it is calculated</th></tr>
+    <tr><td>Air quality (Thai AQI)</td><td>24-hour average of PM2.5 / PM10 converted with the Pollution Control Department scale (2023): PM2.5 0–15 very good (blue), 15.1–25 good (green), 25.1–37.5 moderate (yellow), 37.6–75 starting to affect health (orange), above 75 unhealthy (red). The worse of PM2.5 and PM10 is used. The card says so when less than 24 h of data is available.</td></tr>
+    <tr><td>Heat index</td><td>"Feels like" from temperature + humidity (NOAA formula). Levels: &lt;27 normal · 27–32 caution · 32–41 extreme caution · 41–54 danger · &gt;54 extreme danger. Dew point is shown too.</td></tr>
+    <tr><td>Outlook</td><td>Pressure slope over the last 3 h: falling fast (≤ −3 hPa) storm possible · falling (≤ −1) rain likely · steady · rising, improving. Needs at least 1 h of data. A rough indication, not a forecast.</td></tr>
+    <tr><td>Rain today</td><td>Sum of rain-counter increases since midnight (counter resets handled) and the last hour.</td></tr></table></div>
+  <p>Heat index and dew point are stored with every row, so they have charts and appear in the CSV.</p>
+  <h3>8.2 Summary page (📊 /summary)</h3>
+  <p>Daily max/min temperature, daily rain, monthly rain, a <b>wind rose</b> (16 directions coloured by speed; direction = where the wind blows from) and a min / avg / max table for every value per day. Ranges 7 days – 1 year; printable.</p>
+  <h3>8.3 Devices page (📡 /devices)</h3>
+  <ul><li>Every ESP: online/offline, last seen, IP, firmware (⬆ badge when the server has a newer one), WiFi, read success %, queued records, and links to settings / Log / sensor commands.</li>
+    <li><b>Calibration:</b> factor/offset per value, for all devices (*) or one device. Example: the temperature reads 0.8 °C above a reference thermometer → offset −0.8. Applies to data received after saving (stored in <code>calibration.json</code>). If the server uses <code>--admin-token</code> or <code>--ingest-token</code>, enter the token before saving.</li>
+    <li>System: database size, last maintenance result, upload status (WU/Windy), MQTT, webhook.</li></ul>
+  <h3>8.4 Offline alerts</h3>
+  <p>When an ESP has been silent for over 5 minutes (<code>--stale-min</code>) the dashboard shows a red banner, and:</p>
+  <ul><li><b>Browser notifications (🔔):</b> only when the page is opened as <code>http://localhost:5000</code> or over https (a browser rule). From a LAN IP the 🔔 button is hidden.</li>
+    <li><b>Webhook:</b> <code>--alert-webhook URL</code> makes the server POST <code>{"event":"device_offline"|"device_online","device",...}</code>. Connect it to Home Assistant, n8n, Node-RED or a LINE/Telegram relay.</li></ul>
+  <h3>8.5 Kiosk mode and installing as an app</h3>
+  <ul><li>Press 🖥 or open <code>http://IP:5000/?kiosk=1</code>: full screen, large numbers, a clock, no buttons, hidden cursor, screen kept awake (where supported), reloads every 6 h. Esc exits. Good for an old tablet or a TV.</li>
+    <li>Install as an app (PWA): Chrome/Edge "Install app" works over localhost or https.</li></ul>
+
+  <h2 id="en-esp28">9. ESP8266 firmware v2.8</h2>
+  <div class="tw"><table><tr><th>Feature</th><th>Details</th></tr>
+    <tr><td>Offline queue</td><td>When sending fails (server off / WiFi down) a reading is saved to flash every 60 s ("offline queue" setting, 0 = off), about 12 h worth. When the server is reachable again they are sent with their real read time, so charts have no gap. Needs NTP time first (the ESP must have reached the internet since boot).</td></tr>
+    <tr><td>Watchdog</td><td>20 / 60 / 180… failed Modbus reads in a row → restart the RS485 port · WiFi lost for over 10 min → reboot · no successful POST for over 60 min (configurable, 0 = off) → reboot. Queued data is kept.</td></tr>
+    <tr><td>Sensor commands <code>/sensor</code></td><td>Read address/baud (0xFF enquiry) · set a new address · set baud (the ESP follows; power-cycle the sensor if reads stop) · zero accumulated rain · wind zero calibration (cover the sensor head so the air is still) · write any register (advanced). Every command asks for confirmation.</td></tr>
+    <tr><td>Auto update</td><td>The ESP checks <code>http://server:5000/firmware/manifest.json</code> every 6 h (and on "Check now" on the status page). A newer version is downloaded and installed, then it reboots. Can be turned off in settings.</td></tr></table></div>
+  <h3>Publishing firmware for auto update</h3>
+  <pre><code>publish_firmware.bat</code></pre>
+  <p>Compiles and places the file at <code>firmware_bin\esp8266_rs485-&lt;version&gt;.bin</code> (keeps the last 3). Raise <code>FW_VERSION</code> in the .ino every time, otherwise the ESPs treat it as the same version.</p>
+  <p><b>First time:</b> an ESP on v2.7 or older must be updated to v2.8 with <code>ota_update.bat 172.22.1.178</code>; after that it updates itself.</p>
+  <p>New serial commands: <code>queue</code>, <code>queue clear</code>, <code>fwcheck</code>, <code>set qevery|wdnet|autoupd N</code></p>
+
+  <h2 id="en-server">10. More server settings</h2>
+  <h3>10.1 Start the server automatically (Windows)</h3>
+  <pre><code>install_autostart.bat          (start at login, no admin needed)
+install_autostart.bat system   (start at boot before login — right-click, Run as administrator)
+install_autostart.bat remove   (uninstall)</code></pre>
+  <p>Edit server options in <code>server_args.txt</code> (one line), then reboot or end python in Task Manager (it restarts within 10 s). Log file: <code>logs\server.log</code>.</p>
+  <h3>10.2 Automatic database maintenance</h3>
+  <p>Daily: RS485 rows older than 30 days are reduced to hourly values (long-range charts still work) · the database is backed up to <code>backups\</code> (7 kept) · the WAL file is checkpointed · VACUUM on Sundays. Tune with <code>--keep-days</code>, <code>--keep-backups</code>, <code>--backup-dir</code>, or disable with <code>--no-maintenance</code>.</p>
+  <h3>10.3 Sending data out</h3>
+  <div class="tw"><table><tr><th>Destination</th><th>Options</th><th>Notes</th></tr>
+    <tr><td>MQTT + Home Assistant</td><td><code>--mqtt 192.168.1.10 --mqtt-user u --mqtt-password p</code></td><td>Needs <code>pip install paho-mqtt</code> (in requirements-optional.txt). HA discovers every value automatically; state topic <code>ecowitt/&lt;device&gt;/state</code></td></tr>
+    <tr><td>Weather Underground</td><td><code>--wu-id IBANGK123 --wu-key xxxx</code></td><td>Every 5 min (<code>--upload-interval</code>)</td></tr>
+    <tr><td>Windy</td><td><code>--windy-id &lt;station id&gt; --windy-password &lt;password&gt;</code></td><td>Create the station at stations.windy.com · Windy does not accept PM</td></tr>
+    <tr><td>Alert webhook</td><td><code>--alert-webhook https://...</code></td><td>Sent when an ESP goes offline / comes back</td></tr></table></div>
+  <p>With several devices choose the one uploaded to WU/Windy with <code>--upload-device rs485-2</code>. Nothing is sent when the data is older than 15 min.</p>
+  <h3>10.4 Other options</h3>
+  <p><code>--stale-min 5</code> minutes before a device counts as offline · <code>--calibration calibration.json</code> · <code>--firmware-dir firmware_bin</code> · <code>--log-file logs\server.log</code> · <code>--rs485-demo</code> simulates an ESP for testing</p>
+
+  <h2 id="en-faq">11. FAQ / troubleshooting</h2>
   <input class="search" placeholder="🔍 Search, e.g. timeout, hot, WiFi" data-faq-search>
   <div data-faq>
   <details><summary>No readings at all — always "timeout (no response)"</summary>
@@ -349,14 +475,24 @@ start_server.bat</code></pre>
   <details><summary>Log times show "+123s"</summary>
     <p>The ESP has not synced time from the internet (NTP) yet. Without internet access it shows time since boot.</p></details>
   <details><summary>Adding a second ESP / sensor</summary>
-    <p>Flash with a new device name (e.g. <code>rs485-3</code>). The dashboard shows the most recent sender; history for a specific device is available at <code>/api/rs485/history?device=rs485-3</code>.</p></details>
+    <p>Flash with a new device name (e.g. <code>rs485-3</code>). The dashboard then shows a device picker next to "RS485 sensor", and the 📡 Devices page lists every device.</p></details>
+  <details><summary>No 🔔 button / no pop-up notifications</summary>
+    <p>Browsers allow notifications only on pages opened via <code>localhost</code> or https. From an IP such as <code>172.22.1.109</code> only the red banner works. For phone alerts use <code>--alert-webhook</code> with a LINE/Telegram relay or Home Assistant.</p></details>
+  <details><summary>AQI differs from Air4Thai</summary>
+    <p>The card uses the 24-h average of your own sensor (a low-cost laser PM sensor; high humidity can make it read high). Air4Thai uses the PCD's reference instruments. Use it for trends, not as an official value. Calibrate on the 📡 Devices page.</p></details>
+  <details><summary>The ESP reboots every hour</summary>
+    <p>That is the watchdog after 60 min without a successful POST (e.g. the server is off). Data stays in the queue. Normal while the server is off for a long time; set "Watchdog" to 0 in settings to disable.</p></details>
+  <details><summary>Data from while the server was off does not appear</summary>
+    <p>Needs firmware v2.8 and NTP time on the ESP (internet access). Check the "offline queue" line on the ESP status page. Queued data is stored every 60 s (not every 10 s), so it is coarser.</p></details>
+  <details><summary>The ESP does not update itself</summary>
+    <p>Check: the ESP runs v2.8+, "auto update" is on, <code>http://server:5000/firmware/manifest.json</code> shows a newer version than the ESP, and the server URL in the ESP settings is correct. Press "Check now" and read the result on the status / Log page.</p></details>
   </div>
 
-  <h2 id="en-ref">9. Reference</h2>
+  <h2 id="en-ref">12. Reference</h2>
   <div class="tw"><table><tr><th>Item</th><th>Value</th></tr>
     <tr><td>Sensor</td><td>ComWinTop CWT-UWD · 4800 8N1 · address 1 · function 03 · registers 500–515</td></tr>
     <tr><td>Slave ID / baud register</td><td>2000 (0x7D0) / 2001 (0x7D1)</td></tr>
-    <tr><td>API</td><td><code>/api/rs485/latest</code>, <code>/api/rs485/history?hours=24</code>, <code>/api/rs485/export.csv</code>, <code>POST /api/ingest</code></td></tr>
+    <tr><td>API</td><td><code>/api/rs485/latest</code>, <code>/api/rs485/history?hours=24</code>, <code>/api/rs485/export.csv</code>, <code>/api/rs485/summary</code>, <code>/api/rs485/windrose</code>, <code>/api/devices</code>, <code>/api/system</code>, <code>/api/calibration</code>, <code>/firmware/manifest.json</code>, <code>POST /api/ingest</code></td></tr>
     <tr><td>Key files</td><td><code>app.py</code>, <code>rs485_map.json</code>, <code>firmware\esp8266_rs485\</code>, <code>CLAUDE.md</code> (for further development)</td></tr></table></div>
 </section>
 
@@ -415,6 +551,10 @@ start_server.bat</code></pre>
     <li><b>⚙ ESP 设置 / 📋 Log：</b>跳转到该 ESP 的网页</li>
     <li><b>主题 / 语言：</b>右上角（深色 / 浅色 / 暖色 · ไทย / English / 中文），浏览器会记住选择</li>
     <li><b>原始寄存器：</b>在卡片下方展开，可与 <code>rs485_map.json</code> 对照</li>
+    <li><b>概览卡片（第一行）：</b>泰国 AQI、酷热指数、依据气压的天气趋势、今日降雨（见第 8 节）</li>
+    <li><b>选择设备：</b>有多个 ESP 时，"RS485 传感器"旁会出现选择框（⚠ = 离线）</li>
+    <li><b>顶部红色横幅：</b>ESP 超过 5 分钟未发送数据 · <b>🔔</b> 浏览器通知 · <b>🖥</b> 展示模式</li>
+    <li><b>📊 汇总 / 📡 设备：</b>每日/每月汇总页，以及设备状态与校准页</li>
   </ul>
 
   <h2 id="zh-esp">5. ESP8266 网页</h2>
@@ -423,6 +563,7 @@ start_server.bat</code></pre>
     <tr><td><code>/config</code></td><td>WiFi、服务器 URL、Modbus、RX/TX/DE/RE 引脚、重试次数、网页密码、重启、清除 WiFi</td></tr>
     <tr><td><code>/modbus</code></td><td><b>扫描</b>地址/波特率、<b>监听</b>原始数据、<b>Dump</b> 寄存器</td></tr>
     <tr><td><code>/log</code></td><td>运行摘要、故障提示、最近日志、下载闪存日志</td></tr>
+    <tr><td><code>/sensor</code> <span class="muted">v2.8</span></td><td>传感器命令：读取/设置地址、设置波特率、雨量清零、风速零点校准、写寄存器</td></tr>
     <tr><td><code>/update</code></td><td>上传 .bin 固件</td></tr>
     <tr><td><code>/help</code></td><td>ESP 上的简要手册与常见问题</td></tr></table></div>
   <p><b>FLASH 按键：</b>长按 5 秒 = 清除 WiFi 并进入设置模式。</p>
@@ -430,6 +571,7 @@ start_server.bat</code></pre>
   <h2 id="zh-ota">6. 通过 WiFi 更新固件（OTA）</h2>
   <pre><code>ota_update.bat 172.22.1.178</code></pre>
   <p>编译 <code>firmware\esp8266_rs485</code>，上传并等待 ESP 重新上线。已保存的设置（WiFi、引脚、寄存器）不会丢失。</p>
+  <p>从 v2.8 起也可以不指定 IP：在服务器电脑上运行 <code>publish_firmware.bat</code>，所有 ESP 会自动更新（第 9 节）。</p>
 
   <h2 id="zh-map">7. 寄存器映射（rs485_map.json）</h2>
   <p>每个字段定义寄存器与数值的对应关系。服务器会在 10 秒内自动重新加载。</p>
@@ -440,7 +582,59 @@ start_server.bat</code></pre>
     <tr><td>signed</td><td>可为负数（int16）</td></tr><tr><td>words / word_order</td><td>32 位数值占 2 个寄存器（hi_lo / lo_hi）</td></tr>
     <tr><td>color / chart / agg</td><td>线条颜色、风向用 <code>dots</code>、汇总方式 <code>avg</code>/<code>max</code>/<code>circ</code></td></tr></table></div>
 
-  <h2 id="zh-faq">8. 常见问题 / 故障排除</h2>
+  <h2 id="zh-features">8. 服务器新页面与数据</h2>
+  <h3>8.1 仪表板概览卡片</h3>
+  <div class="tw"><table><tr><th>卡片</th><th>计算方法</th></tr>
+    <tr><td>空气质量（泰国 AQI）</td><td>PM2.5 / PM10 的 24 小时平均值，按泰国污染控制厅标准（2023）换算：PM2.5 0–15 非常好（蓝）、15.1–25 好（绿）、25.1–37.5 中等（黄）、37.6–75 开始影响健康（橙）、超过 75 影响健康（红）。取 PM2.5 与 PM10 中较差者。数据不足 24 小时会提示。</td></tr>
+    <tr><td>酷热指数</td><td>由温度与湿度计算的"体感温度"（NOAA 公式）。等级：&lt;27 正常 · 27–32 注意 · 32–41 警告 · 41–54 危险 · &gt;54 极度危险。同时显示露点。</td></tr>
+    <tr><td>天气趋势</td><td>最近 3 小时气压变化：快速下降（≤ −3 hPa）可能有暴风雨 · 下降（≤ −1）可能下雨 · 平稳 · 上升，天气转好。至少需要 1 小时数据。仅为粗略判断，并非天气预报。</td></tr>
+    <tr><td>今日降雨</td><td>自午夜起累计雨量的增量之和（可正确处理计数器复位），以及最近 1 小时。</td></tr></table></div>
+  <p>酷热指数和露点会随每条数据一起保存，因此有图表，也包含在 CSV 中。</p>
+  <h3>8.2 汇总页（📊 /summary）</h3>
+  <p>每日最高/最低温度、每日降雨、每月降雨、<b>风玫瑰图</b>（16 个方向，按风速着色；方向 = 风的来向），以及每天各数值的 最低 / 平均 / 最高 表格。可选 7 天 – 1 年，可打印。</p>
+  <h3>8.3 设备页（📡 /devices）</h3>
+  <ul><li>所有 ESP：在线/离线、最后上线时间、IP、固件（服务器有新版本时显示 ⬆）、WiFi、读取成功率、待发送数量，以及设置 / 日志 / 传感器命令链接。</li>
+    <li><b>校准：</b>为每个数值设置系数/偏移，可应用于所有设备（*）或单个设备。例如温度比参考温度计高 0.8 °C → 偏移填 −0.8。仅作用于保存后的数据（保存在 <code>calibration.json</code>）。若服务器设置了 <code>--admin-token</code> 或 <code>--ingest-token</code>，保存前需输入 token。</li>
+    <li>系统：数据库大小、最近维护结果、上传状态（WU/Windy）、MQTT、webhook。</li></ul>
+  <h3>8.4 离线告警</h3>
+  <p>ESP 超过 5 分钟（<code>--stale-min</code>）未发送数据时，仪表板显示红色横幅，并且：</p>
+  <ul><li><b>浏览器通知（🔔）：</b>仅在通过 <code>http://localhost:5000</code> 或 https 打开时可用（浏览器限制）。通过局域网 IP 打开时隐藏 🔔 按钮。</li>
+    <li><b>Webhook：</b><code>--alert-webhook URL</code> 使服务器 POST <code>{"event":"device_offline"|"device_online","device",...}</code>，可连接 Home Assistant、n8n、Node-RED 或 LINE/Telegram 转发服务。</li></ul>
+  <h3>8.5 展示模式与安装为应用</h3>
+  <ul><li>点击 🖥 或打开 <code>http://IP:5000/?kiosk=1</code>：全屏、大字体、时钟、隐藏按钮和鼠标、保持屏幕常亮（如支持）、每 6 小时自动刷新。按 Esc 退出。适合旧平板或电视。</li>
+    <li>安装为应用（PWA）：Chrome/Edge 的"安装应用"需通过 localhost 或 https 打开。</li></ul>
+
+  <h2 id="zh-esp28">9. ESP8266 固件 v2.8</h2>
+  <div class="tw"><table><tr><th>功能</th><th>说明</th></tr>
+    <tr><td>离线队列</td><td>发送失败（服务器关闭 / WiFi 断开）时，每 60 秒把一条读数存入闪存（"离线队列"设置，0 = 关闭），约可存 12 小时。恢复连接后按真实读取时间补发，图表不会出现空缺。需要先获得 NTP 时间（ESP 开机后须连过互联网）。</td></tr>
+    <tr><td>看门狗</td><td>Modbus 连续失败 20 / 60 / 180… 次 → 重新初始化 RS485 端口 · WiFi 断开超过 10 分钟 → 重启 · 超过 60 分钟没有成功 POST（可设置，0 = 关闭）→ 重启。队列中的数据不会丢失。</td></tr>
+    <tr><td>传感器命令 <code>/sensor</code></td><td>读取地址/波特率（0xFF 查询）· 设置新地址 · 设置波特率（ESP 同步更改；若读不到请给传感器断电重启）· 雨量清零 · 风速零点校准（先罩住传感器使空气静止）· 写任意寄存器（高级）。每个命令都会先确认。</td></tr>
+    <tr><td>自动更新</td><td>ESP 每 6 小时检查 <code>http://server:5000/firmware/manifest.json</code>（状态页也有"立即检查"）。若服务器版本更新则自动下载安装并重启。可在设置中关闭。</td></tr></table></div>
+  <h3>发布固件供自动更新</h3>
+  <pre><code>publish_firmware.bat</code></pre>
+  <p>编译后把文件放到 <code>firmware_bin\esp8266_rs485-&lt;版本&gt;.bin</code>（保留最近 3 个）。每次都要提高 .ino 中的 <code>FW_VERSION</code>，否则 ESP 会认为是同一版本。</p>
+  <p><b>首次：</b>v2.7 或更早的 ESP 需要先用 <code>ota_update.bat 172.22.1.178</code> 升级到 v2.8，之后即可自动更新。</p>
+  <p>新的串口命令：<code>queue</code>、<code>queue clear</code>、<code>fwcheck</code>、<code>set qevery|wdnet|autoupd N</code></p>
+
+  <h2 id="zh-server">10. 更多服务器设置</h2>
+  <h3>10.1 开机自动启动服务器（Windows）</h3>
+  <pre><code>install_autostart.bat          （登录时启动，无需管理员）
+install_autostart.bat system   （开机即启动，无需登录——右键"以管理员身份运行"）
+install_autostart.bat remove   （卸载）</code></pre>
+  <p>服务器参数写在 <code>server_args.txt</code>（一行），然后重启电脑或在任务管理器中结束 python（10 秒内自动重启）。日志：<code>logs\server.log</code>。</p>
+  <h3>10.2 数据库自动维护</h3>
+  <p>每天：超过 30 天的 RS485 数据压缩为每小时值（长期图表仍可查看）· 数据库备份到 <code>backups\</code>（保留 7 份）· 清理 WAL 文件 · 每周日 VACUUM。可用 <code>--keep-days</code>、<code>--keep-backups</code>、<code>--backup-dir</code> 调整，或用 <code>--no-maintenance</code> 关闭。</p>
+  <h3>10.3 数据外发</h3>
+  <div class="tw"><table><tr><th>目标</th><th>参数</th><th>说明</th></tr>
+    <tr><td>MQTT + Home Assistant</td><td><code>--mqtt 192.168.1.10 --mqtt-user u --mqtt-password p</code></td><td>需 <code>pip install paho-mqtt</code>（见 requirements-optional.txt）。HA 通过 MQTT discovery 自动发现所有数值；状态主题 <code>ecowitt/&lt;device&gt;/state</code></td></tr>
+    <tr><td>Weather Underground</td><td><code>--wu-id IBANGK123 --wu-key xxxx</code></td><td>每 5 分钟（<code>--upload-interval</code>）</td></tr>
+    <tr><td>Windy</td><td><code>--windy-id &lt;station id&gt; --windy-password &lt;password&gt;</code></td><td>在 stations.windy.com 创建站点 · Windy 不接收 PM</td></tr>
+    <tr><td>告警 Webhook</td><td><code>--alert-webhook https://...</code></td><td>ESP 离线 / 恢复时发送</td></tr></table></div>
+  <p>有多个设备时用 <code>--upload-device rs485-2</code> 选择上传到 WU/Windy 的设备。数据超过 15 分钟未更新则不发送。</p>
+  <h3>10.4 其他参数</h3>
+  <p><code>--stale-min 5</code> 判定离线的分钟数 · <code>--calibration calibration.json</code> · <code>--firmware-dir firmware_bin</code> · <code>--log-file logs\server.log</code> · <code>--rs485-demo</code> 模拟 ESP 用于测试</p>
+
+  <h2 id="zh-faq">11. 常见问题 / 故障排除</h2>
   <input class="search" placeholder="🔍 搜索，例如 timeout、发热、WiFi" data-faq-search>
   <div data-faq>
   <details><summary>完全读不到数据，总是 "timeout (no response)"</summary>
@@ -476,14 +670,24 @@ start_server.bat</code></pre>
   <details><summary>日志时间显示 "+123s"</summary>
     <p>ESP 尚未从互联网同步时间（NTP）。没有互联网时显示开机后的时间。</p></details>
   <details><summary>添加第二个 ESP / 传感器</summary>
-    <p>使用新的设备名烧录（如 <code>rs485-3</code>）。仪表板显示最近发送数据的设备；指定设备的历史数据可通过 <code>/api/rs485/history?device=rs485-3</code> 获取。</p></details>
+    <p>使用新的设备名烧录（如 <code>rs485-3</code>）。仪表板会在"RS485 传感器"旁显示设备选择框，📡 设备页列出所有设备。</p></details>
+  <details><summary>没有 🔔 按钮 / 没有弹出通知</summary>
+    <p>浏览器只允许通过 <code>localhost</code> 或 https 打开的页面发送通知。通过 <code>172.22.1.109</code> 这类 IP 打开时只有红色横幅。若需手机提醒，请使用 <code>--alert-webhook</code> 连接 LINE/Telegram 转发服务或 Home Assistant。</p></details>
+  <details><summary>AQI 与 Air4Thai 不一致</summary>
+    <p>卡片使用自己传感器的 24 小时平均值（低成本激光 PM 传感器，高湿度时读数可能偏高），Air4Thai 使用污染控制厅的标准仪器。可用于看趋势，但不是官方数值。可在 📡 设备页校准。</p></details>
+  <details><summary>ESP 每小时重启一次</summary>
+    <p>这是看门狗：超过 60 分钟没有成功 POST（例如服务器关闭）。数据仍在队列中，不会丢失。服务器长时间关闭时属正常；在设置中把"看门狗"设为 0 可关闭。</p></details>
+  <details><summary>服务器关闭期间的数据没有出现</summary>
+    <p>需要固件 v2.8，且 ESP 已获得 NTP 时间（可上网）。查看 ESP 状态页的"离线队列"一行。补发数据每 60 秒一条（不是每 10 秒），因此较粗略。</p></details>
+  <details><summary>ESP 不自动更新固件</summary>
+    <p>请检查：ESP 为 v2.8 以上、已开启"自动更新"、<code>http://server:5000/firmware/manifest.json</code> 显示的版本比 ESP 新、ESP 设置中的服务器 URL 正确。点击"立即检查"并在状态 / 日志页查看结果。</p></details>
   </div>
 
-  <h2 id="zh-ref">9. 参考信息</h2>
+  <h2 id="zh-ref">12. 参考信息</h2>
   <div class="tw"><table><tr><th>项目</th><th>数值</th></tr>
     <tr><td>传感器</td><td>ComWinTop CWT-UWD · 4800 8N1 · 地址 1 · 功能码 03 · 寄存器 500–515</td></tr>
     <tr><td>从机 ID / 波特率寄存器</td><td>2000 (0x7D0) / 2001 (0x7D1)</td></tr>
-    <tr><td>API</td><td><code>/api/rs485/latest</code>、<code>/api/rs485/history?hours=24</code>、<code>/api/rs485/export.csv</code>、<code>POST /api/ingest</code></td></tr>
+    <tr><td>API</td><td><code>/api/rs485/latest</code>、<code>/api/rs485/history?hours=24</code>、<code>/api/rs485/export.csv</code>、<code>/api/rs485/summary</code>、<code>/api/rs485/windrose</code>、<code>/api/devices</code>、<code>/api/system</code>、<code>/api/calibration</code>、<code>/firmware/manifest.json</code>、<code>POST /api/ingest</code></td></tr>
     <tr><td>主要文件</td><td><code>app.py</code>、<code>rs485_map.json</code>、<code>firmware\esp8266_rs485\</code>、<code>CLAUDE.md</code>（用于后续开发）</td></tr></table></div>
 </section>
 

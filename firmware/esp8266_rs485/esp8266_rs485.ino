@@ -1,6 +1,7 @@
 /*
   ESP8266 (NodeMCU) + XY-485 -> RS485 Modbus RTU sensor -> HTTP POST to dashboard (/api/ingest)
   Firmware v2: WiFi Manager (captive portal) + web config + Modbus tools in browser + OTA update
+  v2.8: offline queue (LittleFS) + watchdog + sensor commands (/sensor) + auto firmware update from server
 
   ---------------------------------------------------------------------------
   การต่อสาย
@@ -24,6 +25,10 @@
      - /config : ตั้งค่า WiFi, server, Modbus (บันทึกลง flash ไม่หายเมื่อปิดไฟ)
      - /modbus : scan หาเซ็นเซอร์ / ดักฟังข้อมูลดิบ (sniff) / dump register ผ่านเบราว์เซอร์
      - /log    : log + สถิติ + คำแนะนำแก้ปัญหา (ดาวน์โหลด log ใน flash ได้)
+     - /sensor : คำสั่งเซ็นเซอร์ CWT-UWD: อ่าน/ตั้ง address, ตั้ง baud, ล้างฝนสะสม, ตั้งศูนย์ลม, เขียน register
+     - คิวออฟไลน์: ส่งไม่ได้ (server/WiFi ล่ม) -> เก็บค่าลง flash ทุก qevery วินาที แล้วส่งย้อนหลังเมื่อกลับมา
+     - watchdog: อ่านพลาดติดกัน -> เริ่ม serial ใหม่ / ส่งไม่สำเร็จนาน -> รีบูต (ตั้งได้ที่หน้าตั้งค่า)
+     - อัปเดตอัตโนมัติ: เช็ค <server>/firmware/manifest.json ทุก 6 ชม. ถ้ามีเวอร์ชันใหม่จะอัปเดตเอง
      - /help   : คู่มือย่อ + FAQ (ไทย / English / 中文) และลิงก์คู่มือฉบับเต็มบน server
      - /update : อัปเดต firmware ผ่าน WiFi (อัปโหลดไฟล์ .bin ในเบราว์เซอร์ หรือ ota_update.bat)
      - ArduinoOTA port 8266: Arduino IDE เห็นเป็น "network port" / espota.py -i <IP>
@@ -34,8 +39,8 @@
   ค่าด้านล่างเป็นค่าเริ่มต้น ใช้เฉพาะตอนยังไม่เคยบันทึกจากหน้าเว็บ
   (flash_esp8266.bat แทนค่าให้อัตโนมัติ)
 
-  คำสั่ง Serial (115200, Newline): scan | sniff | log | logfile | webpass clear | factory | dump <start> <count> | read | info |
-    set addr|baud|func|start|count|interval|rx|tx|de|re <n> | save | wifireset | reboot
+  คำสั่ง Serial (115200, Newline): scan | sniff | log | logfile | queue | queue clear | fwcheck | webpass clear | factory |
+    dump <start> <count> | read | info | set addr|baud|func|start|count|interval|rx|tx|de|re|qevery|wdnet|autoupd <n> | save | wifireset | reboot
 
   ไลบรารี: มากับ ESP8266 core ทั้งหมด   Board: NodeMCU 1.0 (ESP-12E Module)
 */
@@ -44,6 +49,7 @@
 #include <ESP8266HTTPClient.h>
 #include <ESP8266WebServer.h>
 #include <ESP8266HTTPUpdateServer.h>
+#include <ESP8266httpUpdate.h>
 #include <ESP8266mDNS.h>
 #include <ArduinoOTA.h>
 #include <DNSServer.h>
@@ -60,7 +66,7 @@ const char* INGEST_TOKEN = "";
 const char* DEVICE_NAME  = "rs485-1";
 // ==========================================================
 
-const char* FW_VERSION  = "2.7.0";
+const char* FW_VERSION  = "2.8.0";
 const char* CONFIG_FILE = "/config.txt";
 
 #define BTN_PIN  0          // ปุ่ม FLASH บน NodeMCU
@@ -79,6 +85,9 @@ struct Config {
   int8_t   dePin    = -1;   // MAX485 DE (-1 = ไม่ใช้ เช่น XY-485 ที่สลับทิศเอง)
   int8_t   rePin    = -1;   // MAX485 RE ถ้าแยกขาจาก DE (-1 = ไม่ใช้ / ต่อรวมกับ DE)
   uint8_t  retries  = 2;    // อ่านซ้ำเมื่อพลาด (ครั้ง)
+  uint16_t qEvery   = 60;   // คิวออฟไลน์: เก็บ 1 ค่าทุกกี่วินาที (0 = ปิดคิว)
+  uint16_t wdNet    = 60;   // watchdog: ส่งไม่สำเร็จนานกี่นาทีแล้วรีบูต (0 = ปิด)
+  uint8_t  autoUpd  = 1;    // 1 = เช็ค/อัปเดต firmware จาก server อัตโนมัติ
 } cfg;
 
 // ขาที่เลือกได้ (GPIO16/D0 ใช้เป็น RX ไม่ได้เพราะไม่มี interrupt)
@@ -236,6 +245,9 @@ void loadConfig() {
     else if (k == "rxpin")    cfg.rxPin = v.toInt();
     else if (k == "txpin")    cfg.txPin = v.toInt();
     else if (k == "retries")  cfg.retries = constrain((int)v.toInt(), 0, 5);
+    else if (k == "qevery")   cfg.qEvery = constrain((int)v.toInt(), 0, 3600);
+    else if (k == "wdnet")    cfg.wdNet = constrain((int)v.toInt(), 0, 1440);
+    else if (k == "autoupd")  cfg.autoUpd = v.toInt() ? 1 : 0;
   }
   f.close();
   Serial.println("config: loaded from flash");
@@ -250,6 +262,7 @@ bool saveConfig() {
   f.printf("slave=%u\nbaud=%u\nfunc=%u\nstart=%u\ncount=%u\ninterval=%u\n",
            cfg.slave, cfg.baud, cfg.func, cfg.start, cfg.count, cfg.interval);
   f.printf("rxpin=%d\ntxpin=%d\ndepin=%d\nrepin=%d\nretries=%u\n", cfg.rxPin, cfg.txPin, cfg.dePin, cfg.rePin, cfg.retries);
+  f.printf("qevery=%u\nwdnet=%u\nautoupd=%u\n", cfg.qEvery, cfg.wdNet, cfg.autoUpd);
   f.close();
   return true;
 }
@@ -343,6 +356,46 @@ int mbRead(uint8_t slave, uint8_t func, uint16_t start, uint16_t count, uint16_t
   return count;
 }
 
+// func 06: เขียน register เดียว เซ็นเซอร์ตอบกลับเหมือนคำขอ (echo) -> คืน 1 = สำเร็จ หรือรหัส error
+int mbWriteSingle(uint8_t slave, uint16_t reg, uint16_t val, uint32_t timeoutMs = 600) {
+  uint8_t req[8] = { slave, 6, (uint8_t)(reg >> 8), (uint8_t)reg, (uint8_t)(val >> 8), (uint8_t)val, 0, 0 };
+  uint16_t c = crc16(req, 6);
+  req[6] = c & 0xFF; req[7] = c >> 8;
+  while (rs.available()) rs.read();
+  rsSend(req, 8);
+  uint8_t buf[8]; size_t n = 0;
+  uint32_t t0 = millis();
+  while (millis() - t0 < timeoutMs && n < 8) {
+    if (rs.available()) { buf[n++] = rs.read(); if (n == 5 && (buf[1] & 0x80)) break; }
+    else yield();
+  }
+  mbRawTotal = n; mbRawN = min<size_t>(n, sizeof(mbRaw)); memcpy(mbRaw, buf, mbRawN);
+  if (n == 0) return MB_TIMEOUT;
+  if (n >= 5 && (buf[1] & 0x80)) return MB_EXCEPTION - buf[2];
+  if (n < 8) return MB_SHORT;
+  if (crc16(buf, 6) != (uint16_t)(buf[6] | (buf[7] << 8))) return MB_BADCRC;
+  if (memcmp(buf, req, 6) != 0) return MB_BADHEAD;
+  return 1;
+}
+// ส่ง frame ดิบ (เติม CRC ให้) แล้วรับคำตอบไว้ใน out -> คืนจำนวนไบต์ที่ได้
+int mbRaw_(const uint8_t* d, size_t n, uint8_t* out, size_t outMax, uint32_t timeoutMs = 800) {
+  uint8_t req[32];
+  if (n > sizeof(req) - 2) return 0;
+  memcpy(req, d, n);
+  uint16_t c = crc16(req, n);
+  req[n] = c & 0xFF; req[n + 1] = c >> 8;
+  while (rs.available()) rs.read();
+  rsSend(req, n + 2);
+  size_t got = 0;
+  uint32_t t0 = millis(), last = millis();
+  while (millis() - t0 < timeoutMs && got < outMax) {
+    if (rs.available()) { out[got++] = rs.read(); last = millis(); }
+    else if (got && millis() - last > 30) break;    // เงียบ 30 ms = จบ frame
+    else yield();
+  }
+  return got;
+}
+
 void setBaud(uint32_t b) { cfg.baud = b; rsBegin(); }
 // เปลี่ยนความเร็วชั่วคราว (scan/sniff) โดยไม่แตะค่าที่ตั้งไว้ใน cfg
 void rsSpeed(uint32_t b) { rs.end(); rs.begin(b, SWSERIAL_8N1, cfg.rxPin, cfg.txPin); }
@@ -354,44 +407,218 @@ String jsonEsc(const String& s) {
   return o;
 }
 
-void postData() {
-  if (portalMode || WiFi.status() != WL_CONNECTED) { lastPost = -100; LOGW("NET", "POST skipped: WiFi not connected"); return; }
+// ---------------- offline queue: /queue.txt  บรรทัดละ "epoch,start,r1,r2,..."
+#define QUEUE_FILE "/queue.txt"
+#define QUEUE_MAX  65536          // ~700 รายการ (16 register) = ~12 ชม. ที่ qevery=60
+uint32_t qCount = 0, qPos = 0, qLastAdd = 0, qDropped = 0, qSent = 0;
+uint32_t lastPostOkAt = 0, wifiLostAt = 0;
+
+void queueInit() {
+  File f = LittleFS.open(QUEUE_FILE, "r");
+  qCount = 0; qPos = 0;
+  if (!f) return;
+  while (f.available()) if (f.read() == '\n') qCount++;
+  f.close();
+  if (qCount) LOGP(L_INFO, "Q", "queue has %lu record(s) from before reboot", (unsigned long)qCount);
+}
+
+void queueAdd(uint32_t epoch, uint16_t start, const uint16_t* regs, int n) {
+  if (!cfg.qEvery || !timeValid() || n <= 0) return;      // ไม่มีเวลาจริง = ระบุเวลาย้อนหลังไม่ได้ -> ไม่เก็บ
+  if (qLastAdd && millis() - qLastAdd < cfg.qEvery * 1000UL) return;
+  File f = LittleFS.open(QUEUE_FILE, "a");
+  if (!f) return;
+  if (f.size() > QUEUE_MAX) {
+    f.close();
+    if (!qDropped++) LOGP(L_WARN, "Q", "queue full (%u bytes) - new readings are not queued", QUEUE_MAX);
+    return;
+  }
+  f.printf("%lu,%u", (unsigned long)epoch, start);
+  for (int i = 0; i < n; i++) f.printf(",%u", regs[i]);
+  f.print('\n');
+  f.close();
+  qLastAdd = millis();
+  if (qCount++ == 0) LOGP(L_WARN, "Q", "server unreachable -> queueing readings to flash every %us", cfg.qEvery);
+}
+
+String buildBody(const uint16_t* regs, int n, uint16_t start, uint32_t epoch, const String& err) {
   String body;
-  body.reserve(200 + lastN * 6);
+  body.reserve(260 + n * 6);
   body += "{\"device\":\"" + jsonEsc(cfg.device) + "\"";
   body += ",\"slave\":" + String(cfg.slave) + ",\"func\":" + String(cfg.func);
-  body += ",\"baud\":" + String(cfg.baud) + ",\"start\":" + String(cfg.start);
+  body += ",\"baud\":" + String(cfg.baud) + ",\"start\":" + String(start);
   body += ",\"regs\":[";
-  for (int i = 0; i < lastN; i++) { if (i) body += ','; body += String(lastRegs[i]); }
+  for (int i = 0; i < n; i++) { if (i) body += ','; body += String(regs[i]); }
   body += "],\"rssi\":" + String(WiFi.RSSI()) + ",\"uptime\":" + String(millis() / 1000);
   body += ",\"ip\":\"" + WiFi.localIP().toString() + "\",\"fw\":\"" + FW_VERSION + "\"";
+  if (epoch) body += ",\"ts\":" + String((unsigned long)epoch);
+  body += ",\"queue\":" + String(qCount);
   body += ",\"diag\":{\"read_ok\":" + String(readOk) + ",\"read_fail\":" + String(readFail) +
           ",\"timeout\":" + String(st.errTimeout) + ",\"crc\":" + String(st.errCrc) + ",\"short\":" + String(st.errShort) +
           ",\"retry_ok\":" + String(st.retryOk) + ",\"heap\":" + String(ESP.getFreeHeap()) +
           ",\"reset\":\"" + jsonEsc(resetReason) + "\"}";
   body += ",\"error\":";
-  body += lastErr.length() ? "\"" + jsonEsc(lastErr) + "\"" : String("null");
+  body += err.length() ? "\"" + jsonEsc(err) + "\"" : String("null");
   body += '}';
+  return body;
+}
 
+int httpPost(const String& body, bool quiet = false) {
   WiFiClient client;
   HTTPClient http;
   http.setTimeout(5000);
-  if (!http.begin(client, cfg.server)) { lastPost = -101; postFail++; LOGE("NET", "POST bad URL: %s", cfg.server.c_str()); return; }
+  if (!http.begin(client, cfg.server)) { postFail++; LOGE("NET", "POST bad URL: %s", cfg.server.c_str()); return -101; }
   http.addHeader("Content-Type", "application/json");
   if (cfg.token.length()) http.addHeader("X-Token", cfg.token);
   uint32_t t0 = millis();
-  lastPost = http.POST(body);
+  int code = http.POST(body);
   uint32_t dt = millis() - t0;
-  if (lastPost >= 200 && lastPost < 300) {
+  if (code >= 200 && code < 300) {
     postOk++;
+    lastPostOkAt = millis();
     if (dt > 2000) LOGW("NET", "POST ok but slow: %lu ms", (unsigned long)dt);
   } else {
     postFail++;
-    if (lastPost == HTTPC_ERROR_READ_TIMEOUT || lastPost == HTTPC_ERROR_CONNECTION_FAILED) st.postTimeouts++;
-    LOGE("NET", "POST fail %d (%s) %lu ms -> %s", lastPost,
-         lastPost > 0 ? "HTTP" : http.errorToString(lastPost).c_str(), (unsigned long)dt, cfg.server.c_str());
+    if (code == HTTPC_ERROR_READ_TIMEOUT || code == HTTPC_ERROR_CONNECTION_FAILED) st.postTimeouts++;
+    if (!quiet) LOGE("NET", "POST fail %d (%s) %lu ms -> %s", code,
+                     code > 0 ? "HTTP" : http.errorToString(code).c_str(), (unsigned long)dt, cfg.server.c_str());
   }
   http.end();
+  return code;
+}
+
+void postData() {
+  if (portalMode || WiFi.status() != WL_CONNECTED) {
+    lastPost = -100; LOGW("NET", "POST skipped: WiFi not connected");
+    if (lastN) queueAdd(time(nullptr), cfg.start, lastRegs, lastN);
+    return;
+  }
+  lastPost = httpPost(buildBody(lastRegs, lastN, cfg.start, 0, lastErr));
+  if ((lastPost < 200 || lastPost >= 300) && lastN) queueAdd(time(nullptr), cfg.start, lastRegs, lastN);
+}
+
+// ส่งคิวย้อนหลังทีละไม่เกิน 5 รายการต่อรอบ (ไม่บล็อก loop นาน)
+void queueDrain() {
+  if (!qCount || portalMode || WiFi.status() != WL_CONNECTED) return;
+  if (lastPost < 200 || lastPost >= 300) return;                 // ส่งค่าปัจจุบันยังไม่ผ่าน -> ยังไม่ส่งคิว
+  File f = LittleFS.open(QUEUE_FILE, "r");
+  if (!f) { qCount = 0; qPos = 0; return; }
+  f.seek(qPos, SeekSet);
+  uint16_t regs[MAX_REGS];
+  for (uint8_t k = 0; k < 5 && f.available(); k++) {
+    String line = f.readStringUntil('\n');
+    uint32_t next = f.position();
+    int n = -2; uint32_t epoch = 0; uint16_t start = 0;
+    int from = 0;
+    while (from <= (int)line.length()) {
+      int comma = line.indexOf(',', from);
+      if (comma < 0) comma = line.length();
+      long v = line.substring(from, comma).toInt();
+      if (n == -2) epoch = v; else if (n == -1) start = v; else if (n < MAX_REGS) regs[n] = v;
+      n++;
+      from = comma + 1;
+    }
+    if (epoch > 1700000000UL && n > 0) {
+      int code = httpPost(buildBody(regs, n, start, epoch, ""), true);
+      if (code < 200 || code >= 300) { f.close(); return; }          // ล่มอีก -> ไว้รอบหน้า
+      qSent++;
+    }
+    qPos = next;
+    if (qCount) qCount--;
+    yield();
+  }
+  bool done = !f.available();
+  f.close();
+  if (done) {
+    LittleFS.remove(QUEUE_FILE);
+    LOGP(L_INFO, "Q", "queue flushed: %lu record(s) sent", (unsigned long)qSent);
+    qCount = 0; qPos = 0; qSent = 0; qDropped = 0; qLastAdd = 0;
+  }
+}
+
+// ---------------- watchdog
+void watchdog() {
+  // Modbus อ่านพลาดติดกัน 20 / 60 / 180 / 540 ... ครั้ง -> เริ่ม SoftwareSerial + ขา DE/RE ใหม่
+  static uint32_t nextReinit = 20;
+  if (!st.consecFail) nextReinit = 20;
+  else if (st.consecFail >= nextReinit) {
+    LOGP(L_WARN, "WD", "%lu failed reads -> re-init RS485 serial", (unsigned long)st.consecFail);
+    rsBegin(); applyDePin();
+    nextReinit *= 3;
+  }
+  if (portalMode) return;
+  // WiFi หลุดนานเกิน 10 นาที -> รีบูต (บางครั้ง stack WiFi ค้าง)
+  if (WiFi.status() != WL_CONNECTED) {
+    if (!wifiLostAt) wifiLostAt = millis();
+    else if (millis() - wifiLostAt > 600000UL) {
+      LOGP(L_ERROR, "WD", "WiFi lost > 10 min -> reboot");
+      delay(200); ESP.restart();
+    }
+  } else wifiLostAt = 0;
+  // ส่งไม่สำเร็จนานเกิน wdnet นาที (WiFi ต่ออยู่) -> รีบูต (ข้อมูลอยู่ในคิว flash ไม่หาย)
+  if (cfg.wdNet && millis() > cfg.wdNet * 60000UL) {
+    uint32_t since = lastPostOkAt ? millis() - lastPostOkAt : millis();
+    if (since > cfg.wdNet * 60000UL) {
+      LOGP(L_ERROR, "WD", "no successful POST for %u min -> reboot", cfg.wdNet);
+      delay(200); ESP.restart();
+    }
+  }
+}
+
+// ---------------- auto firmware update: <server>/firmware/manifest.json
+String fwCheckMsg = "";
+uint32_t fwLastCheck = 0;
+String serverBase() {
+  int p = cfg.server.indexOf("://");
+  int slash = cfg.server.indexOf('/', p < 0 ? 0 : p + 3);
+  return slash < 0 ? cfg.server : cfg.server.substring(0, slash);
+}
+bool versionNewer(const String& a, const String& b) {   // a > b ?
+  int ia = 0, ib = 0;
+  for (int k = 0; k < 4; k++) {
+    long va = a.substring(ia).toInt(), vb = b.substring(ib).toInt();
+    if (va != vb) return va > vb;
+    int na = a.indexOf('.', ia), nb = b.indexOf('.', ib);
+    if (na < 0 && nb < 0) return false;
+    ia = na < 0 ? a.length() : na + 1;
+    ib = nb < 0 ? b.length() : nb + 1;
+  }
+  return false;
+}
+String jsonField(const String& j, const char* key) {
+  String k = String("\"") + key + "\"";
+  int i = j.indexOf(k);
+  if (i < 0) return "";
+  i = j.indexOf(':', i);
+  int q1 = j.indexOf('"', i);
+  int nul = j.indexOf("null", i);
+  if (q1 < 0 || (nul >= 0 && nul < q1)) return "";
+  int q2 = j.indexOf('"', q1 + 1);
+  return q2 < 0 ? "" : j.substring(q1 + 1, q2);
+}
+void checkFirmware(bool force) {
+  if (portalMode || WiFi.status() != WL_CONNECTED) return;
+  if (!force && (!cfg.autoUpd || (fwLastCheck && millis() - fwLastCheck < 6UL * 3600000UL) || millis() < 120000UL)) return;
+  fwLastCheck = millis();
+  WiFiClient client;
+  HTTPClient http;
+  http.setTimeout(5000);
+  String url = serverBase() + "/firmware/manifest.json";
+  if (!http.begin(client, url)) { fwCheckMsg = "bad URL"; return; }
+  int code = http.GET();
+  String body = code == 200 ? http.getString() : "";
+  http.end();
+  if (code != 200) { fwCheckMsg = "manifest HTTP " + String(code); LOGW("UPD", "%s", fwCheckMsg.c_str()); return; }
+  String ver = jsonField(body, "version"), path = jsonField(body, "url");
+  if (!ver.length() || !path.length()) { fwCheckMsg = "no firmware on server"; return; }
+  if (!versionNewer(ver, FW_VERSION)) { fwCheckMsg = "up to date (" + ver + ")"; LOGI("UPD", "%s", fwCheckMsg.c_str()); return; }
+  LOGP(L_INFO, "UPD", "updating %s -> %s from server", FW_VERSION, ver.c_str());
+  ESPhttpUpdate.rebootOnUpdate(true);
+  ESPhttpUpdate.setLedPin(LED_BUILTIN, LOW);
+  t_httpUpdate_return r = ESPhttpUpdate.update(client, serverBase() + path, FW_VERSION);
+  if (r == HTTP_UPDATE_FAILED) {
+    fwCheckMsg = "update failed: " + ESPhttpUpdate.getLastErrorString();
+    LOGP(L_ERROR, "UPD", "%s", fwCheckMsg.c_str());
+  } else if (r == HTTP_UPDATE_NO_UPDATES) fwCheckMsg = "no update";
 }
 
 void countErr(int r) {
@@ -696,7 +923,7 @@ String pageHead(const String& title) {
          ".ok{color:#69db7c}.bad{color:#ff8787}.muted{color:#8b98a5;font-size:13px}"
          "</style></head><body><header><b>RS485 &middot; ");
   h += esc(cfg.device);
-  h += F("</b><a href='/'>สถานะ</a><a href='/config'>ตั้งค่า</a><a href='/modbus'>Modbus</a>"
+  h += F("</b><a href='/'>สถานะ</a><a href='/config'>ตั้งค่า</a><a href='/modbus'>Modbus</a><a href='/sensor'>เซ็นเซอร์</a>"
          "<a href='/log'>Log</a><a href='/update'>อัปเดต firmware</a><a href='/help'>❓ Help</a></header><main>");
   return h;
 }
@@ -727,6 +954,13 @@ void handleRoot() {
     h += "<tr><th>บูตล่าสุด</th><td>" + esc(resetReason) + " &middot; RAM " + String(ESP.getFreeHeap()) + " bytes</td></tr>";
   }
   h += "<tr><th>POST ok/fail</th><td>" + String(postOk) + " / " + String(postFail) + "</td></tr>";
+  h += "<tr><th>คิวออฟไลน์</th><td class='" + String(qCount ? "bad" : "ok") + "'>" + String(qCount) + " รายการ" +
+       (qDropped ? " &middot; เต็ม (ทิ้ง " + String(qDropped) + ")" : String("")) +
+       (cfg.qEvery ? " &middot; เก็บทุก " + String(cfg.qEvery) + " s" : String(" &middot; ปิด")) +
+       (timeValid() ? String("") : String(" &middot; <span class='bad'>ยังไม่มีเวลา NTP (คิวยังไม่ทำงาน)</span>")) + "</td></tr>";
+  h += "<tr><th>อัปเดตอัตโนมัติ</th><td>" + String(cfg.autoUpd ? "เปิด" : "ปิด") +
+       (fwCheckMsg.length() ? " &middot; " + esc(fwCheckMsg) : String("")) +
+       " &middot; <a href='/fwcheck' style='color:#74c0fc'>เช็คเดี๋ยวนี้</a></td></tr>";
   h += "<tr><th>Modbus</th><td>addr " + String(cfg.slave) + " &middot; " + String(cfg.baud) + " bps &middot; func " +
        String(cfg.func) + " &middot; reg " + String(cfg.start) + "+" + String(cfg.count) + " &middot; ทุก " +
        String(cfg.interval) + " s</td></tr>";
@@ -791,6 +1025,10 @@ void handleConfigGet() {
        "' value='" + String(cfg.count) + "'></div>";
   h += "<div><label>อ่านทุก (วินาที)</label><input name='interval' type='number' min='2' value='" + String(cfg.interval) + "'></div>";
   h += "<div><label>ลองซ้ำเมื่ออ่านพลาด (ครั้ง)</label><input name='retries' type='number' min='0' max='5' value='" + String(cfg.retries) + "'></div>";
+  h += "<div><label>คิวออฟไลน์: เก็บทุกกี่วินาที (0=ปิด)</label><input name='qevery' type='number' min='0' max='3600' value='" + String(cfg.qEvery) + "'></div>";
+  h += "<div><label>Watchdog: ส่งไม่ได้กี่นาทีแล้วรีบูต (0=ปิด)</label><input name='wdnet' type='number' min='0' max='1440' value='" + String(cfg.wdNet) + "'></div>";
+  h += "<div><label>อัปเดต firmware อัตโนมัติจาก server</label><select name='autoupd'><option value='1'" + String(cfg.autoUpd ? " selected" : "") +
+       ">เปิด</option><option value='0'" + String(cfg.autoUpd ? "" : " selected") + ">ปิด</option></select></div>";
   h += "</div></div>";
 
   // ---- ขาเชื่อมต่อโมดูล RS485
@@ -846,6 +1084,9 @@ void handleConfigPost() {
   if (server.hasArg("count"))    cfg.count = constrain((int)server.arg("count").toInt(), 1, MAX_REGS);
   if (server.hasArg("interval")) cfg.interval = max(2L, server.arg("interval").toInt());
   if (server.hasArg("retries"))  cfg.retries = constrain((int)server.arg("retries").toInt(), 0, 5);
+  if (server.hasArg("qevery"))   cfg.qEvery = constrain((int)server.arg("qevery").toInt(), 0, 3600);
+  if (server.hasArg("wdnet"))    cfg.wdNet = constrain((int)server.arg("wdnet").toInt(), 0, 1440);
+  if (server.hasArg("autoupd"))  cfg.autoUpd = server.arg("autoupd").toInt() ? 1 : 0;
   String pinErr;
   if (server.hasArg("rxpin")) {
     int8_t rx = server.arg("rxpin").toInt(), tx = server.arg("txpin").toInt();
@@ -946,10 +1187,11 @@ const char HELP_HTML[] PROGMEM = R"HELPHTML(<style>.hl button{margin:0 6px 8px 0
 <li>หน้า <b>สถานะ</b> กด "อ่านตอนนี้" ถ้ามีตัวเลขในตาราง = ใช้งานได้</li></ol>
 <h3>หน้าต่าง ๆ</h3>
 <table><tr><td>สถานะ</td><td>WiFi, POST, % อ่านสำเร็จ, ค่าล่าสุด</td></tr><tr><td>ตั้งค่า</td><td>WiFi, server, Modbus, ขา, ลองซ้ำ, รหัสผ่าน</td></tr>
-<tr><td>Modbus</td><td>Scan หาเซ็นเซอร์ · ดักฟังข้อมูลดิบ · Dump register</td></tr><tr><td>Log</td><td>สรุป + คำแนะนำแก้ปัญหา + log</td></tr><tr><td>อัปเดต firmware</td><td>อัปโหลด .bin (หรือใช้ ota_update.bat)</td></tr></table>
+<tr><td>Modbus</td><td>Scan หาเซ็นเซอร์ · ดักฟังข้อมูลดิบ · Dump register</td></tr><tr><td>Log</td><td>สรุป + คำแนะนำแก้ปัญหา + log</td></tr><tr><td>เซ็นเซอร์</td><td>อ่าน/ตั้ง address, baud, ล้างฝนสะสม, ตั้งศูนย์ลม</td></tr><tr><td>อัปเดต firmware</td><td>อัปโหลด .bin (หรือใช้ ota_update.bat)</td></tr></table>
 <p><b>ปุ่ม FLASH</b> กดค้าง 5 วินาที = ล้าง WiFi เข้าโหมดตั้งค่า</p>
+<p><b>v2.8:</b> ส่งไม่ได้ → เก็บค่าลง flash แล้วส่งย้อนหลัง (ต้องมีเวลา NTP) · watchdog รีบูตเมื่อส่งไม่ได้นาน (ตั้งได้) · อัปเดตเองจาก server ทุก 6 ชม. (server รัน publish_firmware.bat)</p>
 <h3>คำสั่ง Serial (115200, Newline)</h3>
-<p><code>info</code> <code>read</code> <code>scan</code> <code>sniff</code> <code>dump 500 16</code> <code>log</code> <code>logfile</code> <code>set baud 4800</code> <code>save</code> <code>wifireset</code> <code>webpass clear</code> <code>factory</code> <code>reboot</code></p>
+<p><code>info</code> <code>read</code> <code>scan</code> <code>sniff</code> <code>dump 500 16</code> <code>log</code> <code>logfile</code> <code>queue</code> <code>fwcheck</code> <code>set baud 4800</code> <code>save</code> <code>wifireset</code> <code>webpass clear</code> <code>factory</code> <code>reboot</code></p>
 <h3>ปัญหาที่พบบ่อย</h3>
 <details><summary>timeout ทุกครั้ง</summary><p>วัดไฟสายน้ำตาล(+)/ดำ ต้องได้ +10–30V ไม่ติดลบ · เช็คชุดขาตรงกับที่ต่อ · สลับ A/B · ต่อกราวด์ร่วม · ใช้ Scan/ดักฟัง</p></details>
 <details><summary>อ่านพลาดบางครั้ง</summary><p>ดูหน้า Log: timeout = สายหลวม/ไฟไม่นิ่ง · CRC = สัญญาณเพี้ยน → เพิ่ม "ลองซ้ำ", ใช้สายตีเกลียว, R 120Ω ปลายสาย</p></details>
@@ -957,7 +1199,8 @@ const char HELP_HTML[] PROGMEM = R"HELPHTML(<style>.hl button{margin:0 6px 8px 0
 <details><summary>บอร์ดร้อน</summary><p>ถอดไฟทันที เช็คขั้วไฟ PSU และ VCC/GND ของโมดูล ห้ามไฟ 12V เข้าขา ESP</p></details>
 <details><summary>ลืมรหัสผ่านหน้าเว็บ</summary><p>ต่อ USB เปิด Serial Monitor พิมพ์ <code>webpass clear</code> (หรือ <code>factory</code> ล้างทั้งหมด)</p></details>
 <details><summary>OTA ไม่ผ่าน</summary><p>เช็ครหัสผ่าน · ใช้ <code>flash_esp8266.bat COM8</code> ผ่าน USB แทนได้ ค่าที่ตั้งไว้ไม่หาย</p></details>
-<details><summary>เวลาใน log เป็น +123s</summary><p>ยังไม่ได้ sync เวลา (ต้องมีอินเทอร์เน็ต)</p></details>
+<details><summary>เวลาใน log เป็น +123s</summary><p>ยังไม่ได้ sync เวลา (ต้องมีอินเทอร์เน็ต) ระหว่างนี้คิวออฟไลน์ยังไม่ทำงาน</p></details>
+<details><summary>รีบูตทุก 1 ชม.</summary><p>watchdog: ส่งไม่สำเร็จเกิน 60 นาที (server ปิด) ข้อมูลอยู่ในคิว ตั้ง Watchdog = 0 เพื่อปิด</p></details>
 </div>
 
 <div class='hs' data-l='en'>
@@ -967,10 +1210,11 @@ const char HELP_HTML[] PROGMEM = R"HELPHTML(<style>.hl button{margin:0 6px 8px 0
 <li><b>Status</b>: press "read now" — numbers in the table mean it works</li></ol>
 <h3>Pages</h3>
 <table><tr><td>Status</td><td>WiFi, POST, read success %, latest values</td></tr><tr><td>Settings</td><td>WiFi, server, Modbus, pins, retries, password</td></tr>
-<tr><td>Modbus</td><td>Scan · sniff raw bytes · dump registers</td></tr><tr><td>Log</td><td>Summary + hints + log</td></tr><tr><td>Firmware update</td><td>Upload .bin (or use ota_update.bat)</td></tr></table>
+<tr><td>Modbus</td><td>Scan · sniff raw bytes · dump registers</td></tr><tr><td>Log</td><td>Summary + hints + log</td></tr><tr><td>Sensor</td><td>Read/set address, baud, zero rain, wind zero</td></tr><tr><td>Firmware update</td><td>Upload .bin (or use ota_update.bat)</td></tr></table>
 <p><b>FLASH button</b>: hold 5 s = clear WiFi, enter setup mode</p>
+<p><b>v2.8:</b> when sending fails, readings are queued in flash and sent later (needs NTP time) · watchdog reboots after a long send failure (configurable) · self-update from the server every 6 h (run publish_firmware.bat on the server)</p>
 <h3>Serial commands (115200, Newline)</h3>
-<p><code>info</code> <code>read</code> <code>scan</code> <code>sniff</code> <code>dump 500 16</code> <code>log</code> <code>logfile</code> <code>set baud 4800</code> <code>save</code> <code>wifireset</code> <code>webpass clear</code> <code>factory</code> <code>reboot</code></p>
+<p><code>info</code> <code>read</code> <code>scan</code> <code>sniff</code> <code>dump 500 16</code> <code>log</code> <code>logfile</code> <code>queue</code> <code>fwcheck</code> <code>set baud 4800</code> <code>save</code> <code>wifireset</code> <code>webpass clear</code> <code>factory</code> <code>reboot</code></p>
 <h3>FAQ</h3>
 <details><summary>Always timeout</summary><p>Brown(+)/black must read +10–30V (not negative) · pin preset matches wiring · swap A/B · common ground · use Scan/Sniff</p></details>
 <details><summary>Some reads fail</summary><p>Check the Log page: timeout = loose wires/unstable power · CRC = noise → raise retries, twisted pair, 120Ω at cable end</p></details>
@@ -978,7 +1222,8 @@ const char HELP_HTML[] PROGMEM = R"HELPHTML(<style>.hl button{margin:0 6px 8px 0
 <details><summary>Board gets hot</summary><p>Unplug now. Check PSU polarity and module VCC/GND. Never put 12V on ESP pins</p></details>
 <details><summary>Forgot web password</summary><p>Connect USB, open the serial monitor, type <code>webpass clear</code> (or <code>factory</code> to erase all)</p></details>
 <details><summary>OTA fails</summary><p>Check the password · or use <code>flash_esp8266.bat COM8</code> over USB; settings are kept</p></details>
-<details><summary>Log time shows +123s</summary><p>Time not synced yet (needs internet)</p></details>
+<details><summary>Log time shows +123s</summary><p>Time not synced yet (needs internet); the offline queue waits for it</p></details>
+<details><summary>Reboots every hour</summary><p>Watchdog: no successful POST for 60 min (server off). Data is queued. Set Watchdog = 0 to disable</p></details>
 </div>
 
 <div class='hs' data-l='zh'>
@@ -988,10 +1233,11 @@ const char HELP_HTML[] PROGMEM = R"HELPHTML(<style>.hl button{margin:0 6px 8px 0
 <li><b>状态</b>页点击"立即读取"，表格出现数字即表示正常</li></ol>
 <h3>页面</h3>
 <table><tr><td>状态</td><td>WiFi、POST、读取成功率、最新数值</td></tr><tr><td>设置</td><td>WiFi、服务器、Modbus、引脚、重试、密码</td></tr>
-<tr><td>Modbus</td><td>扫描 · 监听原始数据 · Dump 寄存器</td></tr><tr><td>Log</td><td>摘要 + 提示 + 日志</td></tr><tr><td>固件更新</td><td>上传 .bin（或使用 ota_update.bat）</td></tr></table>
+<tr><td>Modbus</td><td>扫描 · 监听原始数据 · Dump 寄存器</td></tr><tr><td>Log</td><td>摘要 + 提示 + 日志</td></tr><tr><td>传感器</td><td>读取/设置地址、波特率、雨量清零、风速零点</td></tr><tr><td>固件更新</td><td>上传 .bin（或使用 ota_update.bat）</td></tr></table>
 <p><b>FLASH 按键</b>：长按 5 秒 = 清除 WiFi，进入设置模式</p>
+<p><b>v2.8：</b>发送失败时读数存入闪存，稍后补发（需 NTP 时间）· 长时间发送失败时看门狗重启（可设置）· 每 6 小时从服务器自动更新（服务器运行 publish_firmware.bat）</p>
 <h3>串口命令（115200，Newline）</h3>
-<p><code>info</code> <code>read</code> <code>scan</code> <code>sniff</code> <code>dump 500 16</code> <code>log</code> <code>logfile</code> <code>set baud 4800</code> <code>save</code> <code>wifireset</code> <code>webpass clear</code> <code>factory</code> <code>reboot</code></p>
+<p><code>info</code> <code>read</code> <code>scan</code> <code>sniff</code> <code>dump 500 16</code> <code>log</code> <code>logfile</code> <code>queue</code> <code>fwcheck</code> <code>set baud 4800</code> <code>save</code> <code>wifireset</code> <code>webpass clear</code> <code>factory</code> <code>reboot</code></p>
 <h3>常见问题</h3>
 <details><summary>总是 timeout</summary><p>棕(+)/黑之间须为 +10–30V（不能为负）· 引脚预设与接线一致 · 交换 A/B · 共地 · 使用扫描/监听</p></details>
 <details><summary>有时读取失败</summary><p>查看 Log 页：timeout = 接线松动/电源不稳 · CRC = 干扰 → 增加重试、使用双绞线、线末端加 120Ω</p></details>
@@ -999,7 +1245,8 @@ const char HELP_HTML[] PROGMEM = R"HELPHTML(<style>.hl button{margin:0 6px 8px 0
 <details><summary>开发板发热</summary><p>立即断电，检查电源极性和模块 VCC/GND，切勿将 12V 接到 ESP 引脚</p></details>
 <details><summary>忘记网页密码</summary><p>连接 USB，打开串口监视器，输入 <code>webpass clear</code>（或 <code>factory</code> 清除全部）</p></details>
 <details><summary>OTA 失败</summary><p>检查密码 · 或通过 USB 使用 <code>flash_esp8266.bat COM8</code>，设置不会丢失</p></details>
-<details><summary>日志时间显示 +123s</summary><p>尚未同步时间（需要互联网）</p></details>
+<details><summary>日志时间显示 +123s</summary><p>尚未同步时间（需要互联网），离线队列需等待时间同步</p></details>
+<details><summary>每小时重启</summary><p>看门狗：60 分钟没有成功 POST（服务器关闭），数据已入队。将看门狗设为 0 可关闭</p></details>
 </div>
 </div>
 <script>(function(){var L='th';try{L=localStorage.getItem('lang')||(navigator.language||'th').slice(0,2)}catch(e){}
@@ -1130,6 +1377,91 @@ void handleLogPage() {
   sendPage(h);
 }
 
+// ============================================================ /sensor : คำสั่งเซ็นเซอร์ CWT-UWD
+const uint32_t CWT_BAUD[] = { 2400, 4800, 9600, 19200, 38400, 57600, 115200, 1200 };   // index = รหัส 0x07D1
+void handleSensor() {
+  if (!auth()) return;
+  String res;
+  if (server.method() == HTTP_POST && !sc.running && !sn.running) {
+    String act = server.arg("act");
+    int r = 0;
+    if (act == "readid") {
+      uint16_t v[2];
+      r = mbRead(0xFF, 3, 0x07D0, 2, v, 600);          // 0xFF = ถามทุก address (ต่อเซ็นเซอร์ตัวเดียวบนสาย)
+      if (r > 0) res = "<span class='ok'>address = " + String(v[0]) + " &middot; baud code " + String(v[1]) +
+                       (v[1] < 8 ? " (" + String(CWT_BAUD[v[1]]) + " bps)" : String("")) + "</span>";
+    } else if (act == "setid") {
+      int nid = server.arg("v").toInt();
+      if (nid < 1 || nid > 247) res = "<span class='bad'>address ต้องอยู่ 1-247</span>";
+      else {
+        r = mbWriteSingle(cfg.slave, 0x07D0, nid);
+        if (r > 0) { cfg.slave = nid; saveConfig(); res = "<span class='ok'>ตั้ง address = " + String(nid) + " แล้ว (บันทึกใน ESP ด้วย)</span>"; }
+      }
+    } else if (act == "setbaud") {
+      int code = server.arg("v").toInt();
+      if (code < 0 || code > 7) res = "<span class='bad'>รหัส baud ไม่ถูกต้อง</span>";
+      else {
+        r = mbWriteSingle(cfg.slave, 0x07D1, code);
+        if (r > 0) {
+          cfg.baud = CWT_BAUD[code]; saveConfig(); rsBegin();
+          res = "<span class='ok'>ตั้ง baud = " + String(CWT_BAUD[code]) + " แล้ว (ESP เปลี่ยนตาม) ถ้าอ่านไม่ได้ให้ถอดไฟเซ็นเซอร์แล้วเสียบใหม่</span>";
+        }
+      }
+    } else if (act == "zerorain") {
+      r = mbWriteSingle(cfg.slave, 0x6002, 0x5A);
+      if (r > 0) res = "<span class='ok'>ล้างฝนสะสมแล้ว (server นับต่อได้ถูกต้อง: ค่าลดลง = ตัวนับรีเซ็ต)</span>";
+    } else if (act == "windzero") {
+      // frame จากคู่มือ: 01 AB 01 06 01 02 00 5A A9 CD + CRC (byte แรก = address)
+      uint8_t fr[10] = { cfg.slave, 0xAB, 0x01, 0x06, 0x01, 0x02, 0x00, 0x5A, 0xA9, 0xCD };
+      uint8_t in[16];
+      int n = mbRaw_(fr, 10, in, sizeof in);
+      if (n >= 10 && in[1] == 0xAC) res = "<span class='ok'>ตั้งศูนย์ลมสำเร็จ: " + hexBytes(in, n) + "</span>";
+      else res = "<span class='bad'>ไม่ได้คำตอบที่ถูกต้อง (" + String(n) + " ไบต์) " + hexBytes(in, min(n, 16)) + "</span>";
+      r = 1;
+    } else if (act == "write") {
+      long reg = strtol(server.arg("reg").c_str(), nullptr, 0), val = strtol(server.arg("v").c_str(), nullptr, 0);
+      if (reg < 0 || reg > 0xFFFF || val < 0 || val > 0xFFFF) res = "<span class='bad'>reg/ค่า ต้องอยู่ 0-65535</span>";
+      else {
+        r = mbWriteSingle(cfg.slave, reg, val);
+        if (r > 0) res = "<span class='ok'>เขียน reg " + String(reg) + " = " + String(val) + " สำเร็จ</span>";
+      }
+    }
+    if (r <= 0 && !res.length()) res = "<span class='bad'>ล้มเหลว: " + mbErr(r) + (mbRawN ? " &middot; " + hexBytes(mbRaw, mbRawN) : String("")) + "</span>";
+    LOGP(r > 0 ? L_INFO : L_WARN, "SNS", "sensor cmd %s -> %s", act.c_str(), r > 0 ? "ok" : mbErr(r).c_str());
+    lastRun = millis();     // เว้นการอ่านรอบถัดไปให้เซ็นเซอร์พัก
+  }
+  String h = pageHead("คำสั่งเซ็นเซอร์");
+  if (res.length()) h += "<div class='card'>" + res + "</div>";
+  h += F("<div class='card'><h2>เซ็นเซอร์ ComWinTop CWT-UWD</h2><p class='muted'>ใช้ address ");
+  h += String(cfg.slave) + " @ " + String(cfg.baud);
+  h += F(" bps จากหน้าตั้งค่า &middot; คำสั่งเขียนจะเปลี่ยนค่าในเซ็นเซอร์ถาวร</p>"
+         "<form method='post'><input type='hidden' name='act' value='readid'><button class='gray'>อ่าน address / baud (ถามแบบ 0xFF)</button></form></div>");
+  h += F("<div class='card'><h2>ตั้ง address ใหม่</h2><form method='post' onsubmit=\"return confirm('เปลี่ยน address เซ็นเซอร์?')\">"
+         "<input type='hidden' name='act' value='setid'><label>address ใหม่ (1-247)</label><input name='v' type='number' min='1' max='247' value='");
+  h += String(cfg.slave);
+  h += F("'><button>ตั้งค่า</button></form></div>"
+         "<div class='card'><h2>ตั้ง baud ของเซ็นเซอร์</h2><form method='post' onsubmit=\"return confirm('เปลี่ยน baud เซ็นเซอร์? ESP จะเปลี่ยนตาม')\">"
+         "<input type='hidden' name='act' value='setbaud'><label>baud</label><select name='v'>");
+  for (uint8_t i = 0; i < 8; i++)
+    h += "<option value='" + String(i) + "'" + (CWT_BAUD[i] == cfg.baud ? " selected" : "") + ">" + String(CWT_BAUD[i]) + "</option>";
+  h += F("</select><button>ตั้งค่า</button></form></div>"
+         "<div class='card'><h2>ปรับเทียบ</h2>"
+         "<form method='post' style='display:inline' onsubmit=\"return confirm('ล้างค่าฝนสะสมในเซ็นเซอร์เป็น 0?')\"><input type='hidden' name='act' value='zerorain'><button class='warn'>ล้างฝนสะสม (0x6002 = 0x5A)</button></form>"
+         "<form method='post' style='display:inline' onsubmit=\"return confirm('ตั้งศูนย์ลม: ต้องครอบเซ็นเซอร์ให้ไม่มีลมก่อน ทำต่อ?')\"><input type='hidden' name='act' value='windzero'><button class='warn'>ตั้งศูนย์ความเร็วลม</button></form>"
+         "<p class='muted'>ตั้งศูนย์ลม: ครอบหัวเซ็นเซอร์ (เช่น ถุง/กล่อง) ให้ลมนิ่งสนิทก่อนกด</p></div>"
+         "<div class='card'><h2>เขียน register (ขั้นสูง)</h2><form method='post' onsubmit=\"return confirm('เขียน register? ค่าผิดอาจทำให้เซ็นเซอร์ไม่ตอบ')\">"
+         "<input type='hidden' name='act' value='write'><div class='row'><div><label>register (เลขฐาน 10 หรือ 0x...)</label><input name='reg' placeholder='0x07D0'></div>"
+         "<div><label>ค่า</label><input name='v' placeholder='1'></div></div><button class='warn'>เขียน (func 06)</button></form></div>");
+  sendPage(h);
+}
+
+void handleFwCheck() {
+  if (!auth()) return;
+  checkFirmware(true);     // ถ้ามีเวอร์ชันใหม่จะอัปเดตแล้วรีบูตในฟังก์ชันนี้เลย
+  server.sendHeader("Location", "/");
+  server.send(302);
+}
+
 void handleStatusJson() {
   if (!auth()) return;
   String j = "{\"fw\":\"" + String(FW_VERSION) + "\",\"device\":\"" + jsonEsc(cfg.device) + "\"";
@@ -1140,7 +1472,8 @@ void handleStatusJson() {
   j += ",\"last_post\":" + String(lastPost) + ",\"read_ok\":" + String(readOk) + ",\"read_fail\":" + String(readFail);
   j += ",\"error\":" + (lastErr.length() ? "\"" + jsonEsc(lastErr) + "\"" : String("null")) + ",\"regs\":[";
   for (int i = 0; i < lastN; i++) { if (i) j += ','; j += String(lastRegs[i]); }
-  j += "],\"stats\":" + statsJson() + "}";
+  j += "],\"queue\":" + String(qCount) + ",\"fw_check\":\"" + jsonEsc(fwCheckMsg) + "\"";
+  j += ",\"stats\":" + statsJson() + "}";
   server.sendHeader("Access-Control-Allow-Origin", "*");
   server.send(200, "application/json", j);
 }
@@ -1187,6 +1520,8 @@ void setupWeb() {
   server.on("/reboot", handleReboot);
   server.on("/wifireset", handleWifiReset);
   server.on("/log", handleLogPage);
+  server.on("/sensor", handleSensor);
+  server.on("/fwcheck", handleFwCheck);
   server.on("/help", handleHelp);
   server.on("/api/log", handleLogJson);
   server.on("/log.txt", handleLogFile);
@@ -1277,6 +1612,10 @@ void handleCmd(String c) {
     if (f) { while (f.available()) Serial.write(f.read()); f.close(); } else Serial.println("no log file");
   }
   else if (c == "save") Serial.println(saveConfig() ? "saved" : "save failed");
+  else if (c == "queue") Serial.printf("queue: %lu record(s), pos %lu, dropped %lu, every %us\n", (unsigned long)qCount,
+                                       (unsigned long)qPos, (unsigned long)qDropped, cfg.qEvery);
+  else if (c == "queue clear") { LittleFS.remove(QUEUE_FILE); qCount = qPos = 0; Serial.println("queue cleared"); }
+  else if (c == "fwcheck") { checkFirmware(true); Serial.println(fwCheckMsg); }
   else if (c == "wifireset") wifiReset();
   else if (c == "webpass clear") {
     cfg.webPass = "";
@@ -1286,7 +1625,7 @@ void handleCmd(String c) {
     ESP.restart();
   }
   else if (c == "factory") {
-    LittleFS.remove(CONFIG_FILE); LittleFS.remove(LOG_FILE); LittleFS.remove(LOG_FILE_OLD);
+    LittleFS.remove(CONFIG_FILE); LittleFS.remove(LOG_FILE); LittleFS.remove(LOG_FILE_OLD); LittleFS.remove(QUEUE_FILE);
     Serial.println("factory reset: config + logs erased -> reboot");
     delay(300);
     ESP.restart();
@@ -1301,6 +1640,9 @@ void handleCmd(String c) {
     else if (k == "start") cfg.start = a;
     else if (k == "count") cfg.count = constrain(a, 1, MAX_REGS);
     else if (k == "interval") cfg.interval = max(2, a);
+    else if (k == "qevery") cfg.qEvery = constrain(a, 0, 3600);
+    else if (k == "wdnet") cfg.wdNet = constrain(a, 0, 1440);
+    else if (k == "autoupd") cfg.autoUpd = a ? 1 : 0;
     else if (k == "de") { cfg.dePin = pinAllowed(a, false) ? a : -1; applyDePin(); }
     else if (k == "re") { cfg.rePin = pinAllowed(a, false) ? a : -1; applyDePin(); }
     else if (k == "rx" && pinAllowed(a, true)) { cfg.rxPin = a; rsBegin(); }
@@ -1309,7 +1651,7 @@ void handleCmd(String c) {
     info(Serial);
     Serial.println("(พิมพ์ save เพื่อบันทึกถาวร)");
   } else {
-    Serial.println("คำสั่ง: scan | sniff | log | logfile | webpass clear | factory | dump <start> <count> | read | info | set addr|baud|func|start|count|interval|rx|tx|de|re <n> | save | wifireset | reboot");
+    Serial.println("คำสั่ง: scan | sniff | log | logfile | queue | queue clear | fwcheck | webpass clear | factory | dump <start> <count> | read | info | set addr|baud|func|start|count|interval|rx|tx|de|re|qevery|wdnet|autoupd <n> | save | wifireset | reboot");
   }
 }
 
@@ -1332,6 +1674,7 @@ void setup() {
   if (!pinAllowed(cfg.rxPin, true) || !pinAllowed(cfg.txPin, false) || cfg.rxPin == cfg.txPin) { cfg.rxPin = 14; cfg.txPin = 12; }
   rsBegin();
   applyDePin();
+  queueInit();
   if (!connectWiFi()) startPortal();
   setupWeb();
   info(Serial);
@@ -1377,5 +1720,10 @@ void loop() {
   if (!portalMode && !sc.running && !sn.running && (lastRun == 0 || millis() - lastRun >= cfg.interval * 1000UL)) {
     lastRun = millis();
     readAndSend();
+  } else if (!sc.running && !sn.running) {
+    static uint32_t lastDrain = 0;
+    if (qCount && millis() - lastDrain > 1500) { lastDrain = millis(); queueDrain(); }
   }
+  watchdog();
+  if (!sc.running && !sn.running) checkFirmware(false);
 }

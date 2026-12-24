@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Summary</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/static/icon-192.png">
+<script>
+  (function () {
+    var th = null;
+    try { th = localStorage.getItem('theme'); } catch (e) {}
+    if (!th) th = window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    document.documentElement.dataset.theme = th;
+  })();
+</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+  :root, :root[data-theme="dark"] { color-scheme: dark; --bg: #0f1419; --panel: #182029; --line: #263240; --text: #e6edf3;
+    --muted: #8b98a5; --link: #74c0fc; --seg-on: #243142; --temp: #e76624; --cool: #338ced; --rain: #338ced;
+    --r0: #1a3a5c; --r1: #1f5a94; --r2: #2a78c9; --r3: #4f97e6; --r4: #86b9f0; --r5: #c3dcf8; }
+  :root[data-theme="light"] { color-scheme: light; --bg: #f4f6f9; --panel: #fff; --line: #e1e6ec; --text: #1b2430;
+    --muted: #5b6b7b; --link: #1b64be; --seg-on: #e3ebf5; --temp: #f47230; --cool: #257de0; --rain: #257de0;
+    --r0: #d3e5fa; --r1: #a6caf4; --r2: #6fa9ec; --r3: #3b86de; --r4: #1f64b8; --r5: #13427d; }
+  :root[data-theme="warm"] { color-scheme: light; --bg: #f5eee3; --panel: #fffaf2; --line: #eadfcd; --text: #3a2e23;
+    --muted: #7c6b58; --link: #a5521b; --seg-on: #f0e3cf; --temp: #f47230; --cool: #257de0; --rain: #257de0;
+    --r0: #d3e5fa; --r1: #a6caf4; --r2: #6fa9ec; --r3: #3b86de; --r4: #1f64b8; --r5: #13427d; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-family: "Noto Sans Thai", "Sarabun", system-ui, sans-serif; }
+  header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 14px 20px;
+           border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--bg); z-index: 5; }
+  h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  h2 { font-size: 15px; margin: 0 0 8px; font-weight: 600; }
+  a { color: var(--link); }
+  .ctl { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  select, .btn { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
+                 padding: 5px 8px; font: inherit; font-size: 13px; text-decoration: none; cursor: pointer; }
+  main { padding: 16px 20px 40px; max-width: 1400px; margin: 0 auto; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 12px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; min-width: 0; }
+  .chart { height: 280px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .tbl { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+  th, td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: right; white-space: nowrap; }
+  th { color: var(--muted); font-weight: 600; position: sticky; top: 0; background: var(--panel); }
+  td:first-child, th:first-child { text-align: left; }
+  #rose { width: 100%; max-width: 440px; display: block; margin: 0 auto; }
+  .legend { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; font-size: 12px; color: var(--muted); margin-top: 6px; }
+  .legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 4px; vertical-align: -2px; }
+  #tip { position: fixed; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+         padding: 6px 9px; font-size: 12px; display: none; z-index: 20; }
+  @media (max-width: 640px) { header { padding: 10px 12px; } main { padding: 12px; } .chart { height: 230px; } }
+  @media print { header .ctl { display: none; } .panel { break-inside: avoid; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>📊 <span data-i18n="title">สรุปรายวัน / รายเดือน</span></h1>
+  <div class="ctl">
+    <a class="btn" href="/">← <span data-i18n="back">แดชบอร์ด</span></a>
+    <select id="dev" aria-label="Device"></select>
+    <select id="days" aria-label="Range">
+      <option value="7" data-i18n="d7">7 วัน</option><option value="31" selected data-i18n="d31">31 วัน</option>
+      <option value="92" data-i18n="d92">3 เดือน</option><option value="366" data-i18n="d366">1 ปี</option>
+    </select>
+    <a class="btn" id="csv" href="#">⬇ CSV</a>
+    <select id="lang" aria-label="Language"><option value="th">ไทย</option><option value="en">English</option><option value="zh">中文</option></select>
+  </div>
+</header>
+<main>
+  <p class="muted" id="empty" style="display:none" data-i18n="empty">ยังไม่มีข้อมูล</p>
+  <div class="grid">
+    <div class="panel"><div class="chart"><canvas id="cTemp"></canvas></div></div>
+    <div class="panel"><div class="chart"><canvas id="cRain"></canvas></div></div>
+    <div class="panel"><div class="chart"><canvas id="cMonth"></canvas></div></div>
+    <div class="panel">
+      <h2 data-i18n="rose">กุหลาบลม (ทิศที่ลมพัดมา)</h2>
+      <svg id="rose" viewBox="0 0 440 440" role="img"></svg>
+      <div class="legend" id="roseLegend"></div>
+      <p class="muted" id="roseInfo" style="text-align:center"></p>
+    </div>
+  </div>
+  <div class="panel tbl" style="margin-top:12px">
+    <h2 data-i18n="table">ตารางรายวัน</h2>
+    <table id="tbl"></table>
+  </div>
+</main>
+<div id="tip"></div>
+<script>
+const $ = id => document.getElementById(id);
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const I18N = {
+  th: { title: 'สรุปรายวัน / รายเดือน', back: 'แดชบอร์ด', d7: '7 วัน', d31: '31 วัน', d92: '3 เดือน', d366: '1 ปี',
+        empty: 'ยังไม่มีข้อมูล', rose: 'กุหลาบลม (ทิศที่ลมพัดมา)', table: 'ตารางรายวัน',
+        c_temp: 'อุณหภูมิรายวัน (°C)', tmax: 'สูงสุด', tmin: 'ต่ำสุด', c_rain: 'ฝนรายวัน (mm)', rain: 'ฝน',
+        c_month: 'ฝนรายเดือน (mm)', date: 'วันที่', n: 'จำนวนค่า', calm: 'ลมสงบ {0}% · {1} ค่า', speed: 'ความเร็ว m/s',
+        rose_tip: '{0} · {1} m/s : {2}%', rain_total: 'ฝน mm' },
+  en: { title: 'Daily / monthly summary', back: 'Dashboard', d7: '7 days', d31: '31 days', d92: '3 months', d366: '1 year',
+        empty: 'No data yet', rose: 'Wind rose (direction wind blows from)', table: 'Daily table',
+        c_temp: 'Daily temperature (°C)', tmax: 'Max', tmin: 'Min', c_rain: 'Daily rain (mm)', rain: 'Rain',
+        c_month: 'Monthly rain (mm)', date: 'Date', n: 'Samples', calm: 'Calm {0}% · {1} samples', speed: 'Speed m/s',
+        rose_tip: '{0} · {1} m/s : {2}%', rain_total: 'Rain mm' },
+  zh: { title: '每日 / 每月汇总', back: '仪表板', d7: '7 天', d31: '31 天', d92: '3 个月', d366: '1 年',
+        empty: '暂无数据', rose: '风玫瑰图（风的来向）', table: '每日数据表',
+        c_temp: '每日温度 (°C)', tmax: '最高', tmin: '最低', c_rain: '每日降雨 (mm)', rain: '降雨',
+        c_month: '每月降雨 (mm)', date: '日期', n: '样本数', calm: '静风 {0}% · {1} 个样本', speed: '风速 m/s',
+        rose_tip: '{0} · {1} m/s：{2}%', rain_total: '降雨 mm' },
+};
+let LANG = 'th';
+try { LANG = localStorage.getItem('lang') || (navigator.language || 'en').slice(0, 2); } catch (e) {}
+if (!I18N[LANG]) LANG = 'en';
+const t = (k, ...a) => { let s = I18N[LANG][k] ?? I18N.en[k] ?? k; a.forEach((v, i) => s = s.replace(`{${i}}`, v)); return s; };
+const fieldLabel = m => { const l = m?.label; return l && typeof l === 'object' ? (l[LANG] || l.en || l.th) : (l ?? m?.name); };
+
+Chart.defaults.color = css('--muted');
+Chart.defaults.borderColor = css('--line');
+Chart.defaults.maintainAspectRatio = false;
+Chart.defaults.elements.line.borderWidth = 2;
+Chart.defaults.interaction = { mode: 'index', intersect: false };
+Chart.defaults.plugins.legend.labels.boxWidth = 12;
+const charts = {};
+function chart(id, cfg) { charts[id]?.destroy(); charts[id] = new Chart($(id), cfg); }
+const title = text => ({ display: true, text, align: 'start', color: css('--text') });
+const bar = { borderRadius: 4, borderSkipped: 'bottom', maxBarThickness: 28 };
+
+let S = null, R = null, dev = '';
+try { dev = localStorage.getItem('rsdev') || ''; } catch (e) {}
+
+async function load() {
+  const days = $('days').value;
+  const q = dev ? `&device=${encodeURIComponent(dev)}` : '';
+  const devs = await (await fetch('/api/devices')).json();
+  $('dev').innerHTML = devs.devices.map(d => `<option${d.device === dev ? ' selected' : ''}>${d.device}</option>`).join('');
+  $('dev').style.display = devs.devices.length > 1 ? '' : 'none';
+  [S, R] = await Promise.all([fetch(`/api/rs485/summary?days=${days}${q}`).then(r => r.json()),
+                              fetch(`/api/rs485/windrose?hours=${days * 24}${q}`).then(r => r.json())]);
+  dev = S.device || dev;
+  $('csv').href = `/api/rs485/export.csv?hours=${days * 24}${q}`;
+  draw();
+}
+
+function draw() {
+  document.documentElement.lang = LANG;
+  document.title = t('title');
+  document.querySelectorAll('[data-i18n]').forEach(el => el.textContent = t(el.dataset.i18n));
+  $('lang').value = LANG;
+  if (!S) return;
+  const D = S.daily;
+  $('empty').style.display = D.length ? 'none' : 'block';
+  const L = D.map(d => d.date.slice(5));
+  const hasT = D.some(d => d.temperature_c);
+  chart('cTemp', { type: 'line', data: { labels: L, datasets: [
+      { label: t('tmax'), data: D.map(d => d.temperature_c?.max ?? null), borderColor: css('--temp'), backgroundColor: css('--temp'), pointRadius: 3 },
+      { label: t('tmin'), data: D.map(d => d.temperature_c?.min ?? null), borderColor: css('--cool'), backgroundColor: css('--cool'), pointRadius: 3 }] },
+    options: { plugins: { title: title(t('c_temp')), legend: { display: hasT } } } });
+  chart('cRain', { type: 'bar', data: { labels: L, datasets: [{ label: t('rain'), data: D.map(d => d.rain_total ?? null),
+      backgroundColor: css('--rain'), ...bar }] }, options: { plugins: { title: title(t('c_rain')), legend: { display: false } } } });
+  chart('cMonth', { type: 'bar', data: { labels: S.monthly.map(m => m.month), datasets: [{ label: t('rain'),
+      data: S.monthly.map(m => m.rain_total), backgroundColor: css('--rain'), ...bar }] },
+    options: { plugins: { title: title(t('c_month')), legend: { display: false } } } });
+  // ตาราง: แต่ละ field แสดง ต่ำ / เฉลี่ย / สูง
+  const F = S.fields.filter(f => f.name !== 'rain_mm' && D.some(d => d[f.name]));
+  $('tbl').innerHTML = `<tr><th>${t('date')}</th>${F.map(f => `<th>${fieldLabel(f)}${f.unit ? ' (' + f.unit + ')' : ''}<br><span class="muted">min / avg / max</span></th>`).join('')}<th>${t('rain_total')}</th><th>${t('n')}</th></tr>` +
+    D.slice().reverse().map(d => `<tr><td>${d.date}</td>${F.map(f => { const x = d[f.name]; return `<td>${x ? `${x.min} / <b>${x.avg}</b> / ${x.max}` : '--'}</td>`; }).join('')}<td>${d.rain_total ?? '--'}</td><td>${d.n}</td></tr>`).join('');
+  drawRose();
+}
+
+// กุหลาบลม: 16 ทิศ x ช่วงความเร็ว (สีฟ้าไล่อ่อน->เข้ม = ช้า->เร็ว) วาดเป็น SVG
+function drawRose() {
+  const svg = $('rose'), cx = 220, cy = 220, rMax = 180;
+  const ramp = ['--r0', '--r1', '--r2', '--r3', '--r4', '--r5'].map(css);
+  const tot = R.pct.map(row => row.slice(1).reduce((a, b) => a + b, 0));
+  const peak = Math.max(1, ...tot);
+  const step = peak > 20 ? 10 : peak > 8 ? 5 : peak > 4 ? 2 : 1;
+  const top = Math.ceil(peak / step) * step;
+  const rad = v => Math.sqrt(v / top) * rMax;         // พื้นที่แปรตามสัดส่วน
+  let h = '';
+  for (let g = step; g <= top; g += step)
+    h += `<circle cx="${cx}" cy="${cy}" r="${rad(g)}" fill="none" stroke="${css('--line')}"/><text x="${cx + 3}" y="${cy - rad(g) - 3}" font-size="11" fill="${css('--muted')}">${g}%</text>`;
+  ['N', 'E', 'S', 'W'].forEach((d, i) => {
+    const a = i * Math.PI / 2;
+    h += `<text x="${cx + Math.sin(a) * (rMax + 22)}" y="${cy - Math.cos(a) * (rMax + 22) + 5}" text-anchor="middle" font-size="15" font-weight="600" fill="${css('--text')}">${d}</text>`;
+  });
+  const half = Math.PI / 16 * 0.86;
+  R.pct.forEach((row, i) => {
+    const a = i * Math.PI / 8;
+    let acc = 0;
+    for (let b = 1; b < row.length; b++) {
+      if (!row[b]) continue;
+      const r0 = rad(acc), r1 = rad(acc + row[b]);
+      acc += row[b];
+      const p = (r, s) => `${cx + Math.sin(a + s) * r},${cy - Math.cos(a + s) * r}`;
+      h += `<path data-tip="${t('rose_tip', R.dirs[i], R.bins[b], row[b].toFixed(1))}" fill="${ramp[b - 1]}" stroke="${css('--panel')}" stroke-width="1"
+        d="M${p(r0, -half)} L${p(r1, -half)} A${r1},${r1} 0 0 1 ${p(r1, half)} L${p(r0, half)} A${r0},${r0} 0 0 0 ${p(r0, -half)}Z"/>`;
+    }
+  });
+  svg.innerHTML = h;
+  $('roseLegend').innerHTML = `<span>${t('speed')}:</span>` + R.bins.slice(1).map((b, i) => `<span><i style="background:${ramp[i]}"></i>${b}</span>`).join('');
+  $('roseInfo').textContent = t('calm', R.calm_pct, R.n);
+}
+const tip = $('tip');
+$('rose').addEventListener('mousemove', e => {
+  const s = e.target.dataset?.tip;
+  tip.style.display = s ? 'block' : 'none';
+  if (s) { tip.textContent = s; tip.style.left = e.clientX + 12 + 'px'; tip.style.top = e.clientY + 12 + 'px'; }
+});
+$('rose').addEventListener('mouseleave', () => tip.style.display = 'none');
+$('days').onchange = load;
+$('dev').onchange = e => { dev = e.target.value; try { localStorage.setItem('rsdev', dev); } catch (x) {} load(); };
+$('lang').onchange = e => { LANG = e.target.value; try { localStorage.setItem('lang', LANG); } catch (x) {} draw(); };
+draw();
+load();
+</script>
+</body>
+</html>
