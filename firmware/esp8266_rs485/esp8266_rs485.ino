@@ -2,6 +2,7 @@
   ESP8266 (NodeMCU) + XY-485 -> RS485 Modbus RTU sensor -> HTTP POST to dashboard (/api/ingest)
   Firmware v2: WiFi Manager (captive portal) + web config + Modbus tools in browser + OTA update
   v2.8: offline queue (LittleFS) + watchdog + sensor commands (/sensor) + auto firmware update from server
+  v2.9: MQTT client ในตัว (ไม่ใช้ไลบรารี): ส่งข้อมูลผ่าน broker, สถานะ online/offline (LWT), รับคำสั่งจาก server
 
   ---------------------------------------------------------------------------
   การต่อสาย
@@ -29,6 +30,8 @@
      - คิวออฟไลน์: ส่งไม่ได้ (server/WiFi ล่ม) -> เก็บค่าลง flash ทุก qevery วินาที แล้วส่งย้อนหลังเมื่อกลับมา
      - watchdog: อ่านพลาดติดกัน -> เริ่ม serial ใหม่ / ส่งไม่สำเร็จนาน -> รีบูต (ตั้งได้ที่หน้าตั้งค่า)
      - อัปเดตอัตโนมัติ: เช็ค <server>/firmware/manifest.json ทุก 6 ชม. ถ้ามีเวอร์ชันใหม่จะอัปเดตเอง
+     - MQTT (ตั้งที่หน้าตั้งค่า): topic <prefix>/<device>/raw (ข้อมูล), /status (online/offline retained),
+       /event (ผลคำสั่ง), รับคำสั่งที่ /cmd: read | reboot | fwcheck | info | interval <n>
      - /help   : คู่มือย่อ + FAQ (ไทย / English / 中文) และลิงก์คู่มือฉบับเต็มบน server
      - /update : อัปเดต firmware ผ่าน WiFi (อัปโหลดไฟล์ .bin ในเบราว์เซอร์ หรือ ota_update.bat)
      - ArduinoOTA port 8266: Arduino IDE เห็นเป็น "network port" / espota.py -i <IP>
@@ -39,8 +42,8 @@
   ค่าด้านล่างเป็นค่าเริ่มต้น ใช้เฉพาะตอนยังไม่เคยบันทึกจากหน้าเว็บ
   (flash_esp8266.bat แทนค่าให้อัตโนมัติ)
 
-  คำสั่ง Serial (115200, Newline): scan | sniff | log | logfile | queue | queue clear | fwcheck | webpass clear | factory |
-    dump <start> <count> | read | info | set addr|baud|func|start|count|interval|rx|tx|de|re|qevery|wdnet|autoupd <n> | save | wifireset | reboot
+  คำสั่ง Serial (115200, Newline): scan | sniff | log | logfile | queue | queue clear | fwcheck | mqtt <host>|off | webpass clear | factory |
+    dump <start> <count> | read | info | set addr|baud|func|start|count|interval|rx|tx|de|re|qevery|wdnet|autoupd|via|mqport <n> | save | wifireset | reboot
 
   ไลบรารี: มากับ ESP8266 core ทั้งหมด   Board: NodeMCU 1.0 (ESP-12E Module)
 */
@@ -58,6 +61,13 @@
 #include <StreamString.h>
 #include <time.h>
 
+// ---- จัดวางโค้ดใน flash (แก้ "dangerous relocation: j: cannot encode" ตอน link)
+// ESP8266 core 3.1.2: ฟังก์ชัน __wrap_system_restart_local กระโดด (j, ระยะไม่เกิน 128 KB) ไปหา postmortem_report
+// ถ้าโค้ดของ sketch ไปอยู่ระหว่างสองฟังก์ชันนี้มากเกินไปจะ link ไม่ผ่าน -> ย้ายฟังก์ชันใหญ่ไป section .irom0.text.app
+// ซึ่ง linker วางไว้หลังโค้ด core ทั้งหมด  และปิด sibling-call (j) ภายใน sketch กันปัญหาแบบเดียวกัน
+#define APPFN __attribute__((section(".irom0.text.app")))
+#pragma GCC optimize("no-optimize-sibling-calls")
+
 // ======================= ค่าเริ่มต้น =======================
 const char* WIFI_SSID    = "YOUR_WIFI";
 const char* WIFI_PASS    = "YOUR_PASSWORD";
@@ -66,7 +76,7 @@ const char* INGEST_TOKEN = "";
 const char* DEVICE_NAME  = "rs485-1";
 // ==========================================================
 
-const char* FW_VERSION  = "2.8.0";
+const char* FW_VERSION  = "2.9.0";
 const char* CONFIG_FILE = "/config.txt";
 
 #define BTN_PIN  0          // ปุ่ม FLASH บน NodeMCU
@@ -88,6 +98,9 @@ struct Config {
   uint16_t qEvery   = 60;   // คิวออฟไลน์: เก็บ 1 ค่าทุกกี่วินาที (0 = ปิดคิว)
   uint16_t wdNet    = 60;   // watchdog: ส่งไม่สำเร็จนานกี่นาทีแล้วรีบูต (0 = ปิด)
   uint8_t  autoUpd  = 1;    // 1 = เช็ค/อัปเดต firmware จาก server อัตโนมัติ
+  String   mqHost, mqUser, mqPass, mqPrefix = "ecowitt";   // MQTT broker (mqHost ว่าง = ปิด MQTT)
+  uint16_t mqPort   = 1883;
+  uint8_t  via      = 0;    // ส่งข้อมูลทาง 0 = HTTP (/api/ingest), 1 = MQTT (<prefix>/<device>/raw)
 } cfg;
 
 // ขาที่เลือกได้ (GPIO16/D0 ใช้เป็น RX ไม่ได้เพราะไม่มี interrupt)
@@ -212,7 +225,7 @@ void setDefaults() {
   cfg.webPass = "";
 }
 
-void loadConfig() {
+APPFN void loadConfig() {
   setDefaults();
   File f = LittleFS.open(CONFIG_FILE, "r");
   if (!f) {
@@ -248,6 +261,12 @@ void loadConfig() {
     else if (k == "qevery")   cfg.qEvery = constrain((int)v.toInt(), 0, 3600);
     else if (k == "wdnet")    cfg.wdNet = constrain((int)v.toInt(), 0, 1440);
     else if (k == "autoupd")  cfg.autoUpd = v.toInt() ? 1 : 0;
+    else if (k == "mqhost")   cfg.mqHost = v;
+    else if (k == "mqport")   cfg.mqPort = constrain((int)v.toInt(), 1, 65535);
+    else if (k == "mquser")   cfg.mqUser = v;
+    else if (k == "mqpass")   cfg.mqPass = v;
+    else if (k == "mqprefix") cfg.mqPrefix = v.length() ? v : String("ecowitt");
+    else if (k == "via")      cfg.via = v.toInt() ? 1 : 0;
   }
   f.close();
   Serial.println("config: loaded from flash");
@@ -263,6 +282,8 @@ bool saveConfig() {
            cfg.slave, cfg.baud, cfg.func, cfg.start, cfg.count, cfg.interval);
   f.printf("rxpin=%d\ntxpin=%d\ndepin=%d\nrepin=%d\nretries=%u\n", cfg.rxPin, cfg.txPin, cfg.dePin, cfg.rePin, cfg.retries);
   f.printf("qevery=%u\nwdnet=%u\nautoupd=%u\n", cfg.qEvery, cfg.wdNet, cfg.autoUpd);
+  f.printf("mqhost=%s\nmqport=%u\nmquser=%s\nmqpass=%s\nmqprefix=%s\nvia=%u\n", cfg.mqHost.c_str(), cfg.mqPort,
+           cfg.mqUser.c_str(), cfg.mqPass.c_str(), cfg.mqPrefix.c_str(), cfg.via);
   f.close();
   return true;
 }
@@ -422,7 +443,7 @@ void queueInit() {
   if (qCount) LOGP(L_INFO, "Q", "queue has %lu record(s) from before reboot", (unsigned long)qCount);
 }
 
-void queueAdd(uint32_t epoch, uint16_t start, const uint16_t* regs, int n) {
+APPFN void queueAdd(uint32_t epoch, uint16_t start, const uint16_t* regs, int n) {
   if (!cfg.qEvery || !timeValid() || n <= 0) return;      // ไม่มีเวลาจริง = ระบุเวลาย้อนหลังไม่ได้ -> ไม่เก็บ
   if (qLastAdd && millis() - qLastAdd < cfg.qEvery * 1000UL) return;
   File f = LittleFS.open(QUEUE_FILE, "a");
@@ -440,7 +461,196 @@ void queueAdd(uint32_t epoch, uint16_t start, const uint16_t* regs, int n) {
   if (qCount++ == 0) LOGP(L_WARN, "Q", "server unreachable -> queueing readings to flash every %us", cfg.qEvery);
 }
 
-String buildBody(const uint16_t* regs, int n, uint16_t start, uint32_t epoch, const String& err) {
+// ============================================================ MQTT 3.1.1 (QoS 0) แบบเขียนเอง ไม่ต้องลงไลบรารี
+// MQTT-PROTO-BEGIN  (ส่วนนี้ไม่พึ่ง Arduino: ทดสอบบนคอมด้วย socket จริงกับ mosquitto ได้)
+// W ต้องมี write(const uint8_t*, size_t)   R ต้องมี available(), read(), connected()
+template <class W> void mqPutLen(W& w, uint32_t len) {      // Remaining Length (varint)
+  uint8_t b[4]; uint8_t n = 0;
+  do { uint8_t d = len % 128; len /= 128; if (len) d |= 0x80; b[n++] = d; } while (len && n < 4);
+  w.write(b, n);
+}
+template <class W> void mqPutStr(W& w, const char* s, uint16_t n) {
+  uint8_t h[2] = { (uint8_t)(n >> 8), (uint8_t)n };
+  w.write(h, 2);
+  if (n) w.write((const uint8_t*)s, n);
+}
+// CONNECT: clean session, keepalive (s), LWT ถ้ามี willTopic, user/pass ถ้ามี
+template <class W> void mqConnect(W& w, const char* id, const char* user, const char* pass,
+                                  const char* willTopic, const char* willMsg, uint16_t keepAlive) {
+  uint16_t li = strlen(id), lu = user ? strlen(user) : 0, lp = pass ? strlen(pass) : 0;
+  uint16_t lwt = willTopic ? strlen(willTopic) : 0, lwm = willMsg ? strlen(willMsg) : 0;
+  uint8_t flags = 0x02;                                        // clean session
+  if (lwt) flags |= 0x04 | 0x20;                               // will flag + will retain (QoS 0)
+  if (lu) flags |= 0x80;
+  if (lu && lp) flags |= 0x40;
+  uint32_t len = 10 + 2 + li + (lwt ? 4 + lwt + lwm : 0) + (lu ? 2 + lu : 0) + ((lu && lp) ? 2 + lp : 0);
+  uint8_t head = 0x10;
+  w.write(&head, 1);
+  mqPutLen(w, len);
+  const uint8_t vh[10] = { 0, 4, 'M', 'Q', 'T', 'T', 4, flags, (uint8_t)(keepAlive >> 8), (uint8_t)keepAlive };
+  w.write(vh, 10);
+  mqPutStr(w, id, li);
+  if (lwt) { mqPutStr(w, willTopic, lwt); mqPutStr(w, willMsg, lwm); }
+  if (lu) mqPutStr(w, user, lu);
+  if (lu && lp) mqPutStr(w, pass, lp);
+}
+template <class W> void mqPublish(W& w, const char* topic, const uint8_t* payload, size_t n, bool retain) {
+  uint16_t lt = strlen(topic);
+  uint8_t head = 0x30 | (retain ? 1 : 0);
+  w.write(&head, 1);
+  mqPutLen(w, 2 + lt + n);
+  mqPutStr(w, topic, lt);
+  if (n) w.write(payload, n);
+}
+template <class W> void mqSubscribe(W& w, uint16_t pid, const char* topic) {
+  uint16_t lt = strlen(topic);
+  uint8_t head = 0x82;
+  w.write(&head, 1);
+  mqPutLen(w, 2 + 2 + lt + 1);
+  uint8_t id[2] = { (uint8_t)(pid >> 8), (uint8_t)pid };
+  w.write(id, 2);
+  mqPutStr(w, topic, lt);
+  uint8_t qos = 0;
+  w.write(&qos, 1);
+}
+template <class W> void mqPing(W& w) { const uint8_t p[2] = { 0xC0, 0 }; w.write(p, 2); }
+template <class W> void mqDisconnect(W& w) { const uint8_t p[2] = { 0xE0, 0 }; w.write(p, 2); }
+
+// อ่าน 1 packet: คืน type (byte แรก) และเก็บ body ไม่เกิน max ไบต์ไว้ใน buf (*n = ความยาวจริงของ body)
+// คืน -1 ถ้ายังไม่มีข้อมูล, -2 ถ้าหมดเวลากลาง packet
+template <class R> int mqRead(R& r, uint8_t* buf, size_t max, uint32_t* n, uint32_t (*ms)(), uint32_t timeoutMs) {
+  if (!r.available()) return -1;
+  int type = r.read();
+  uint32_t len = 0, mul = 1, t0 = ms();
+  for (int i = 0; i < 4; i++) {
+    while (!r.available()) { if (ms() - t0 > timeoutMs || !r.connected()) return -2; }
+    int b = r.read();
+    len += (b & 0x7F) * mul; mul *= 128;
+    if (!(b & 0x80)) break;
+  }
+  *n = len;
+  for (uint32_t i = 0; i < len; i++) {
+    while (!r.available()) { if (ms() - t0 > timeoutMs || !r.connected()) return -2; }
+    int b = r.read();
+    if (i < max) buf[i] = b;
+  }
+  return type;
+}
+// แยก topic / payload จาก body ของ PUBLISH QoS 0
+bool mqParsePublish(const uint8_t* body, uint32_t n, uint8_t type, const uint8_t** topic, uint16_t* lt,
+                    const uint8_t** payload, uint32_t* lp) {
+  if (n < 2) return false;
+  *lt = (body[0] << 8) | body[1];
+  uint32_t off = 2 + *lt + (((type >> 1) & 3) ? 2 : 0);    // ข้าม packet id ถ้า QoS > 0
+  if (off > n) return false;
+  *topic = body + 2; *payload = body + off; *lp = n - off;
+  return true;
+}
+// MQTT-PROTO-END
+
+WiFiClient mqNet;
+bool     mqUp = false;
+uint32_t mqLastTry = 0, mqTryEvery = 5000, mqLastOut = 0, mqLastIn = 0, mqConnects = 0, mqPubOk = 0, mqPubFail = 0;
+String   mqState = "off", mqPendingCmd;
+uint8_t  mqIn[192];
+uint32_t msNow() { return millis(); }
+String mqTopic(const char* leaf) { return cfg.mqPrefix + "/" + cfg.device + "/" + leaf; }
+
+// เขียนลง socket ทีละก้อน (ใช้กับ template ข้างบน)
+struct MqOut {
+  bool ok = true;
+  void write(const uint8_t* d, size_t n) { if (ok && mqNet.write(d, n) != n) ok = false; }
+};
+
+void mqDrop(const char* why) {
+  if (mqUp) LOGP(L_WARN, "MQTT", "disconnected: %s", why);
+  mqUp = false;
+  mqNet.stop();
+  mqState = String("down: ") + why;
+}
+
+bool mqPublishStr(const String& topic, const String& payload, bool retain) {
+  if (!mqUp) return false;
+  MqOut o;
+  mqPublish(o, topic.c_str(), (const uint8_t*)payload.c_str(), payload.length(), retain);
+  if (!o.ok) { mqPubFail++; mqDrop("write failed"); return false; }
+  mqPubOk++;
+  mqLastOut = millis();
+  return true;
+}
+
+void mqEvent(const String& cmd, bool ok, const String& msg) {
+  mqPublishStr(mqTopic("event"), "{\"cmd\":\"" + jsonEsc(cmd) + "\",\"ok\":" + String(ok ? "true" : "false") +
+               ",\"msg\":\"" + jsonEsc(msg) + "\",\"fw\":\"" + FW_VERSION + "\"}", false);
+}
+
+APPFN void mqTryConnect() {
+  if (millis() - mqLastTry < mqTryEvery && mqLastTry) return;
+  mqLastTry = millis();
+  mqState = "connecting";
+  mqNet.stop();
+  mqNet.setTimeout(1500);
+  if (!mqNet.connect(cfg.mqHost.c_str(), cfg.mqPort)) {
+    mqState = "broker unreachable";
+    mqTryEvery = min<uint32_t>(mqTryEvery * 2, 60000);       // ถอยห่าง 5 -> 10 -> ... -> 60 วินาที
+    LOGW("MQTT", "connect %s:%u failed (retry in %lus)", cfg.mqHost.c_str(), cfg.mqPort, (unsigned long)mqTryEvery / 1000);
+    return;
+  }
+  mqNet.setNoDelay(true);
+  String id = cfg.device + "-" + String(ESP.getChipId(), HEX);
+  String will = mqTopic("status");
+  MqOut o;
+  mqConnect(o, id.c_str(), cfg.mqUser.c_str(), cfg.mqPass.c_str(), will.c_str(), "offline", 60);
+  uint32_t n = 0;
+  int t = -1;
+  uint32_t t0 = millis();
+  while (t == -1 && millis() - t0 < 3000) { t = mqRead(mqNet, mqIn, sizeof mqIn, &n, msNow, 1000); if (t == -1) delay(10); }
+  if (t != 0x20 || n < 2 || mqIn[1] != 0) {
+    const char* rc[] = { "ok", "bad protocol", "id rejected", "server unavailable", "bad user/password", "not authorized" };
+    int code = (t == 0x20 && n >= 2) ? mqIn[1] : -1;
+    mqState = code > 0 && code < 6 ? String("refused: ") + rc[code] : String("no CONNACK");
+    LOGP(L_ERROR, "MQTT", "broker %s:%u %s", cfg.mqHost.c_str(), cfg.mqPort, mqState.c_str());
+    mqNet.stop();
+    mqTryEvery = min<uint32_t>(mqTryEvery * 2, 60000);
+    return;
+  }
+  mqUp = true;
+  mqTryEvery = 5000;
+  mqConnects++;
+  mqLastIn = mqLastOut = millis();
+  mqState = "connected";
+  String cmdTopic = mqTopic("cmd");
+  mqSubscribe(o, 1, cmdTopic.c_str());
+  mqPublishStr(will, "online", true);
+  LOGP(L_INFO, "MQTT", "connected %s:%u as %s, sub %s", cfg.mqHost.c_str(), cfg.mqPort, id.c_str(), cmdTopic.c_str());
+}
+
+// เรียกทุกรอบ loop(): ต่อ/ต่อใหม่, รับคำสั่ง, ping
+APPFN void mqLoop() {
+  if (!cfg.mqHost.length() || portalMode) { if (mqUp) mqDrop("disabled"); mqState = cfg.mqHost.length() ? mqState : String("off"); return; }
+  if (WiFi.status() != WL_CONNECTED) { if (mqUp) mqDrop("WiFi down"); return; }
+  if (!mqUp) { mqTryConnect(); return; }
+  if (!mqNet.connected()) { mqDrop("connection closed"); return; }
+  for (uint8_t k = 0; k < 4; k++) {                           // อ่านไม่เกิน 4 packet ต่อรอบ
+    uint32_t n = 0;
+    int t = mqRead(mqNet, mqIn, sizeof mqIn - 1, &n, msNow, 1000);
+    if (t == -1) break;
+    if (t == -2) { mqDrop("read timeout"); return; }
+    mqLastIn = millis();
+    if ((t & 0xF0) == 0x30) {
+      const uint8_t *tp, *pl; uint16_t lt; uint32_t lp;
+      if (n < sizeof mqIn && mqParsePublish(mqIn, n, t, &tp, &lt, &pl, &lp)) {
+        String cmd; for (uint32_t i = 0; i < lp && i < 64; i++) cmd += (char)pl[i];
+        cmd.trim();
+        mqPendingCmd = cmd;                                    // ทำใน loop (ไม่ทำใน handler)
+      }
+    }
+  }
+  if (millis() - mqLastOut > 30000) { MqOut o; mqPing(o); mqLastOut = millis(); if (!o.ok) { mqDrop("ping failed"); return; } }
+  if (millis() - mqLastIn > 95000) mqDrop("no reply from broker");
+}
+
+APPFN String buildBody(const uint16_t* regs, int n, uint16_t start, uint32_t epoch, const String& err) {
   String body;
   body.reserve(260 + n * 6);
   body += "{\"device\":\"" + jsonEsc(cfg.device) + "\"";
@@ -462,7 +672,7 @@ String buildBody(const uint16_t* regs, int n, uint16_t start, uint32_t epoch, co
   return body;
 }
 
-int httpPost(const String& body, bool quiet = false) {
+APPFN int httpPost(const String& body, bool quiet = false) {
   WiFiClient client;
   HTTPClient http;
   http.setTimeout(5000);
@@ -486,18 +696,29 @@ int httpPost(const String& body, bool quiet = false) {
   return code;
 }
 
-void postData() {
+// ส่งข้อมูลตามช่องทางที่ตั้ง: HTTP (คืนรหัส HTTP) หรือ MQTT (สำเร็จ = 200, ไม่ได้ต่อ broker = -200)
+APPFN int sendBody(const String& body, bool quiet = false) {
+  if (cfg.via == 1) {
+    if (mqPublishStr(mqTopic("raw"), body, false)) { postOk++; lastPostOkAt = millis(); return 200; }
+    postFail++;
+    if (!quiet) LOGE("NET", "MQTT publish failed (%s)", mqState.c_str());
+    return -200;
+  }
+  return httpPost(body, quiet);
+}
+
+APPFN void postData() {
   if (portalMode || WiFi.status() != WL_CONNECTED) {
     lastPost = -100; LOGW("NET", "POST skipped: WiFi not connected");
     if (lastN) queueAdd(time(nullptr), cfg.start, lastRegs, lastN);
     return;
   }
-  lastPost = httpPost(buildBody(lastRegs, lastN, cfg.start, 0, lastErr));
+  lastPost = sendBody(buildBody(lastRegs, lastN, cfg.start, 0, lastErr));
   if ((lastPost < 200 || lastPost >= 300) && lastN) queueAdd(time(nullptr), cfg.start, lastRegs, lastN);
 }
 
 // ส่งคิวย้อนหลังทีละไม่เกิน 5 รายการต่อรอบ (ไม่บล็อก loop นาน)
-void queueDrain() {
+APPFN void queueDrain() {
   if (!qCount || portalMode || WiFi.status() != WL_CONNECTED) return;
   if (lastPost < 200 || lastPost >= 300) return;                 // ส่งค่าปัจจุบันยังไม่ผ่าน -> ยังไม่ส่งคิว
   File f = LittleFS.open(QUEUE_FILE, "r");
@@ -518,7 +739,7 @@ void queueDrain() {
       from = comma + 1;
     }
     if (epoch > 1700000000UL && n > 0) {
-      int code = httpPost(buildBody(regs, n, start, epoch, ""), true);
+      int code = sendBody(buildBody(regs, n, start, epoch, ""), true);
       if (code < 200 || code >= 300) { f.close(); return; }          // ล่มอีก -> ไว้รอบหน้า
       qSent++;
     }
@@ -536,7 +757,7 @@ void queueDrain() {
 }
 
 // ---------------- watchdog
-void watchdog() {
+APPFN void watchdog() {
   // Modbus อ่านพลาดติดกัน 20 / 60 / 180 / 540 ... ครั้ง -> เริ่ม SoftwareSerial + ขา DE/RE ใหม่
   static uint32_t nextReinit = 20;
   if (!st.consecFail) nextReinit = 20;
@@ -595,7 +816,7 @@ String jsonField(const String& j, const char* key) {
   int q2 = j.indexOf('"', q1 + 1);
   return q2 < 0 ? "" : j.substring(q1 + 1, q2);
 }
-void checkFirmware(bool force) {
+APPFN void checkFirmware(bool force) {
   if (portalMode || WiFi.status() != WL_CONNECTED) return;
   if (!force && (!cfg.autoUpd || (fwLastCheck && millis() - fwLastCheck < 6UL * 3600000UL) || millis() < 120000UL)) return;
   fwLastCheck = millis();
@@ -630,7 +851,7 @@ void countErr(int r) {
   else if (r <= MB_EXCEPTION) st.errExc++;
 }
 
-void readAndSend() {
+APPFN void readAndSend() {
   int r = 0;
   uint8_t attempt = 0;
   uint32_t t0 = 0, dt = 0;
@@ -667,7 +888,28 @@ void readAndSend() {
 }
 
 // สรุปทุก 10 นาที: บันทึกลง flash + เช็ค heap
-void periodicSummary() {
+// คำสั่งที่มาทาง MQTT <prefix>/<device>/cmd (เก็บไว้ใน mqPendingCmd แล้วมาทำตรงนี้ใน loop)
+APPFN void mqRunCmd() {
+  if (!mqPendingCmd.length()) return;
+  String c = mqPendingCmd; mqPendingCmd = "";
+  LOGP(L_INFO, "MQTT", "command: %s", c.c_str());
+  if (c == "read") { readAndSend(); lastRun = millis(); mqEvent(c, lastErr.length() == 0, lastErr.length() ? lastErr : String("read ") + String(lastN) + " regs"); }
+  else if (c == "reboot") { mqEvent(c, true, "rebooting"); delay(300); ESP.restart(); }
+  else if (c == "fwcheck") { mqEvent(c, true, "checking " + serverBase() + "/firmware/manifest.json"); checkFirmware(true); mqEvent(c, true, fwCheckMsg); }
+  else if (c == "info") {
+    mqEvent(c, true, "fw " + String(FW_VERSION) + " ip " + WiFi.localIP().toString() + " rssi " + String(WiFi.RSSI()) +
+            " heap " + String(ESP.getFreeHeap()) + " read " + String(readOk) + "/" + String(readOk + readFail) +
+            " queue " + String(qCount) + " up " + String(millis() / 1000) + "s");
+  }
+  else if (c.startsWith("interval ")) {
+    long v = c.substring(9).toInt();
+    if (v >= 2 && v <= 3600) { cfg.interval = v; saveConfig(); mqEvent(c, true, "interval = " + String(v) + " s"); }
+    else mqEvent(c, false, "interval must be 2-3600");
+  }
+  else mqEvent(c, false, "unknown command (read | reboot | fwcheck | info | interval <n>)");
+}
+
+APPFN void periodicSummary() {
   if (millis() - st.winStart < 600000UL) return;
   st.winStart = millis();
   uint32_t tot = st.winOk + st.winFail;
@@ -713,7 +955,7 @@ struct {
 
 void scanLog(const String& line) { sc.log += line + "\n"; Serial.println(line); }
 
-void startScan() {
+APPFN void startScan() {
   if (sc.running || sn.running) return;
   sc.running = true; sc.bi = 0; sc.addr = 1; sc.pi = 0; sc.found = 0;
   sc.savedBaud = cfg.baud; sc.log = "";
@@ -728,7 +970,7 @@ int scanProgress() {   // 0-100
   return sc.running ? done * 100 / total : 100;
 }
 
-void scanStep() {
+APPFN void scanStep() {
   if (!sc.running) return;
   uint16_t tmp[1];
   const Probe& pr = SCAN_PROBES[sc.pi];
@@ -773,7 +1015,7 @@ void sniffBeginPhase() {
   if (sn.phase == 2) sendModbusReq(255, 3, 2000, 1);   // reg 0x7D0 = ถาม Slave ID (address สากล)
 }
 
-void startSniff() {
+APPFN void startSniff() {
   if (sn.running || sc.running) return;
   sn.running = true; sn.bi = 0; sn.phase = 0;
   sn.savedBaud = cfg.baud; sn.log = ""; sn.hint = "";
@@ -788,7 +1030,7 @@ int sniffProgress() {
   return sn.running ? (sn.bi * 3 + sn.phase) * 100 / (SNIFF_NB * 3) : 100;
 }
 
-void sniffStep() {
+APPFN void sniffStep() {
   if (!sn.running) return;
   while (rs.available()) {
     uint8_t b = rs.read();
@@ -846,7 +1088,7 @@ void sniffStep() {
   }
 }
 
-void dump(Print& out, uint16_t start, uint16_t count) {
+APPFN void dump(Print& out, uint16_t start, uint16_t count) {
   uint16_t buf[MAX_REGS];
   if (count > MAX_REGS) count = MAX_REGS;
   for (uint16_t s = start; s < start + count; s += 10) {
@@ -863,7 +1105,7 @@ void dump(Print& out, uint16_t start, uint16_t count) {
   }
 }
 
-void info(Print& out) {
+APPFN void info(Print& out) {
   out.printf("fw=%s device=%s mode=%s ip=%s rssi=%d\n", FW_VERSION, cfg.device.c_str(),
              portalMode ? "SETUP-AP" : "STA",
              portalMode ? WiFi.softAPIP().toString().c_str() : WiFi.localIP().toString().c_str(),
@@ -873,6 +1115,8 @@ void info(Print& out) {
              cfg.slave, cfg.baud, cfg.func, cfg.start, cfg.count, cfg.interval);
   out.printf("pins: RX=%s TX=%s DE=%s RE=%s\n", pinName(cfg.rxPin).c_str(), pinName(cfg.txPin).c_str(),
              pinName(cfg.dePin).c_str(), pinName(cfg.rePin).c_str());
+  out.printf("mqtt: %s:%u prefix=%s state=%s data-via=%s\n", cfg.mqHost.length() ? cfg.mqHost.c_str() : "(off)", cfg.mqPort,
+             cfg.mqPrefix.c_str(), mqState.c_str(), cfg.via ? "MQTT" : "HTTP");
 }
 
 void wifiReset() {
@@ -929,11 +1173,29 @@ String pageHead(const String& title) {
 }
 const char PAGE_TAIL[] PROGMEM = "</main></body></html>";
 
+// ส่งหน้าเว็บแบบ chunked: ไม่ต้องรวมทั้งหน้าเป็น String ก้อนเดียว (v2.8.0 หน้าใหญ่ ๆ จองหน่วยความจำไม่พอ -> หน้าขาว)
+bool pageStarted = false;
+void pageStart() {
+  if (pageStarted) return;
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server.send(200, "text/html; charset=utf-8", "");
+  pageStarted = true;
+}
+// ส่งส่วนที่สร้างไว้แล้วออกไปก่อน แล้วล้าง String (เรียกระหว่างสร้างหน้าใหญ่)
+void pageFlush(String& h) {
+  pageStart();
+  if (h.length()) server.sendContent(h);
+  h = "";
+}
 void sendPage(const String& html) {
-  server.send(200, "text/html; charset=utf-8", html + FPSTR(PAGE_TAIL));
+  pageStart();
+  if (html.length()) server.sendContent(html);
+  server.sendContent_P(PAGE_TAIL);
+  server.sendContent("");
+  pageStarted = false;
 }
 
-void handleRoot() {
+APPFN void handleRoot() {
   if (portalMode) { server.sendHeader("Location", "/config"); server.send(302); return; }
   if (!auth()) return;
   String h = pageHead("สถานะ");
@@ -958,6 +1220,10 @@ void handleRoot() {
        (qDropped ? " &middot; เต็ม (ทิ้ง " + String(qDropped) + ")" : String("")) +
        (cfg.qEvery ? " &middot; เก็บทุก " + String(cfg.qEvery) + " s" : String(" &middot; ปิด")) +
        (timeValid() ? String("") : String(" &middot; <span class='bad'>ยังไม่มีเวลา NTP (คิวยังไม่ทำงาน)</span>")) + "</td></tr>";
+  h += "<tr><th>MQTT</th><td class='" + String(mqUp ? "ok" : (cfg.mqHost.length() ? "bad" : "muted")) + "'>" +
+       (cfg.mqHost.length() ? esc(cfg.mqHost) + ":" + String(cfg.mqPort) + " &middot; " + esc(mqState) +
+        " &middot; publish " + String(mqPubOk) + "/" + String(mqPubOk + mqPubFail) : String("ปิด")) +
+       " &middot; ส่งข้อมูลทาง " + String(cfg.via ? "MQTT" : "HTTP") + "</td></tr>";
   h += "<tr><th>อัปเดตอัตโนมัติ</th><td>" + String(cfg.autoUpd ? "เปิด" : "ปิด") +
        (fwCheckMsg.length() ? " &middot; " + esc(fwCheckMsg) : String("")) +
        " &middot; <a href='/fwcheck' style='color:#74c0fc'>เช็คเดี๋ยวนี้</a></td></tr>";
@@ -967,6 +1233,7 @@ void handleRoot() {
   h += "<tr><th>ขา</th><td>RX " + pinName(cfg.rxPin) + " &middot; TX " + pinName(cfg.txPin) + " &middot; DE " +
        (cfg.dePin < 0 ? String("auto") : pinName(cfg.dePin)) + " &middot; RE " + (cfg.rePin < 0 ? String("-") : pinName(cfg.rePin)) +
        "</td></tr></table></div>";
+  pageFlush(h);
 
   h += "<div class='card'><h2>ค่าล่าสุด ";
   if (lastErr.length()) h += "<span class='bad'>&middot; " + esc(lastErr) + "</span>";
@@ -992,12 +1259,13 @@ void handleRoot() {
   sendPage(h);
 }
 
-void handleConfigGet() {
+APPFN void handleConfigGet() {
   if (!auth()) return;
   String h = pageHead("ตั้งค่า");
-  if (portalMode) h += "<div class='card'><b>โหมดตั้งค่า WiFi</b><p class='muted'>เลือก WiFi (2.4GHz) ใส่รหัส แล้วกดบันทึก "
-                       "ESP จะรีบูตและต่อ WiFi ให้ จากนั้นดู IP ได้ที่ Serial Monitor หรือหน้า router</p></div>";
+  if (portalMode) h += F("<div class='card'><b>โหมดตั้งค่า WiFi</b><p class='muted'>เลือก WiFi (2.4GHz) ใส่รหัส แล้วกดบันทึก "
+                         "ESP จะรีบูตและต่อ WiFi ให้ จากนั้นดู IP ได้ที่ Serial Monitor หรือหน้า router</p></div>");
   h += "<form method='post' action='/config'>";
+  pageFlush(h);
 
   h += "<div class='card'><h2>WiFi</h2><label>SSID</label><input name='ssid' list='nets' value='" + esc(cfg.ssid) + "'>";
   h += "<datalist id='nets'>";
@@ -1007,6 +1275,7 @@ void handleConfigGet() {
   h += "</datalist><p class='muted'>พบ " + String(n < 0 ? 0 : n) + " เครือข่าย (คลิกช่อง SSID เพื่อเลือก)</p>";
   h += "<label>รหัสผ่าน</label><input name='pass' type='password' placeholder='" +
        String(cfg.pass.length() ? "(ไม่เปลี่ยน - เว้นว่างไว้)" : "") + "'></div>";
+  pageFlush(h);
 
   h += "<div class='card'><h2>Server</h2><label>URL ของ /api/ingest</label><input name='server' value='" + esc(cfg.server) + "'>";
   h += "<div class='row'><div><label>ชื่ออุปกรณ์ (ใช้เป็น .local ด้วย)</label><input name='device' value='" + esc(cfg.device) + "'></div>";
@@ -1030,6 +1299,21 @@ void handleConfigGet() {
   h += "<div><label>อัปเดต firmware อัตโนมัติจาก server</label><select name='autoupd'><option value='1'" + String(cfg.autoUpd ? " selected" : "") +
        ">เปิด</option><option value='0'" + String(cfg.autoUpd ? "" : " selected") + ">ปิด</option></select></div>";
   h += "</div></div>";
+  pageFlush(h);
+
+  // ---- MQTT
+  h += F("<div class='card'><h2>MQTT</h2><p class='muted'>เว้น Broker ว่าง = ไม่ใช้ MQTT · ข้อมูลไปที่ &lt;prefix&gt;/&lt;device&gt;/raw · "
+         "server ต้องรันด้วย --mqtt broker เดียวกันถึงจะรับข้อมูลทาง MQTT ได้</p><div class='row'>");
+  h += "<div><label>Broker (IP หรือชื่อ)</label><input name='mqhost' placeholder='192.168.1.10' value='" + esc(cfg.mqHost) + "'></div>";
+  h += "<div><label>Port</label><input name='mqport' type='number' min='1' max='65535' value='" + String(cfg.mqPort) + "'></div>";
+  h += "<div><label>User</label><input name='mquser' value='" + esc(cfg.mqUser) + "'></div>";
+  h += "<div><label>Password</label><input name='mqpass' type='password' placeholder='" +
+       String(cfg.mqPass.length() ? "(ไม่เปลี่ยน - เว้นว่างไว้)" : "") + "'></div>";
+  h += "<div><label>Topic prefix</label><input name='mqprefix' value='" + esc(cfg.mqPrefix) + "'></div>";
+  h += "<div><label>ส่งข้อมูลทาง</label><select name='via'><option value='0'" + String(cfg.via ? "" : " selected") +
+       ">HTTP (/api/ingest)</option><option value='1'" + String(cfg.via ? " selected" : "") + ">MQTT</option></select></div>";
+  h += F("</div><label><input type='checkbox' name='clearmqpass' style='width:auto'> ลบรหัสผ่าน MQTT</label></div>");
+  pageFlush(h);
 
   // ---- ขาเชื่อมต่อโมดูล RS485
   auto pinSelect = [](const char* name, int8_t cur, bool forRx, bool allowNone) {
@@ -1042,17 +1326,18 @@ void handleConfigGet() {
     }
     return o + "</select>";
   };
-  h += "<div class='card'><h2>ขาเชื่อมต่อโมดูล RS485</h2><p class='muted'>เลือกชุดสำเร็จรูป หรือกำหนดเองด้านล่าง</p>"
-       "<button type='button' class='gray' onclick=\"pp(14,12,-1,-1)\">XY-485 (RXD→D5, TXD→D6)</button>"
-       "<button type='button' class='gray' onclick=\"pp(13,2,12,14)\">MAX485 ตามภาพ (RO D7, DI D4, DE D6, RE D5)</button>"
-       "<button type='button' class='gray' onclick=\"pp(14,12,5,-1)\">MAX485 (RO D5, DI D6, DE+RE D1)</button>"
-       "<div class='row'>";
+  h += F("<div class='card'><h2>ขาเชื่อมต่อโมดูล RS485</h2><p class='muted'>เลือกชุดสำเร็จรูป หรือกำหนดเองด้านล่าง</p>"
+         "<button type='button' class='gray' onclick=\"pp(14,12,-1,-1)\">XY-485 (RXD→D5, TXD→D6)</button>"
+         "<button type='button' class='gray' onclick=\"pp(13,2,12,14)\">MAX485 ตามภาพ (RO D7, DI D4, DE D6, RE D5)</button>"
+         "<button type='button' class='gray' onclick=\"pp(14,12,5,-1)\">MAX485 (RO D5, DI D6, DE+RE D1)</button>"
+         "<div class='row'>");
   h += "<div><label>RX ← รับจากโมดูล (XY RXD / MAX RO)</label>" + pinSelect("rxpin", cfg.rxPin, true, false) + "</div>";
   h += "<div><label>TX → ส่งไปโมดูล (XY TXD / MAX DI)</label>" + pinSelect("txpin", cfg.txPin, false, false) + "</div>";
   h += "<div><label>DE (MAX485)</label>" + pinSelect("depin", cfg.dePin, false, true) + "</div>";
   h += "<div><label>RE (MAX485 ถ้าแยกขา)</label>" + pinSelect("repin", cfg.rePin, false, true) + "</div>";
-  h += "</div><p class='muted'>ห้ามใช้ขาซ้ำกัน · D8 ต้องไม่ถูกดึงขึ้นตอนบูต · D4 คือไฟ LED บนบอร์ด (กะพริบตอนส่ง)</p></div>"
-       "<script>function pp(r,t,d,e){rxpin.value=r;txpin.value=t;depin.value=d;repin.value=e;}</script>";
+  h += F("</div><p class='muted'>ห้ามใช้ขาซ้ำกัน · D8 ต้องไม่ถูกดึงขึ้นตอนบูต · D4 คือไฟ LED บนบอร์ด (กะพริบตอนส่ง)</p></div>"
+         "<script>function pp(r,t,d,e){rxpin.value=r;txpin.value=t;depin.value=d;repin.value=e;}</script>");
+  pageFlush(h);
 
   h += "<div class='card'><h2>ความปลอดภัย</h2><label>รหัสผ่านหน้าเว็บ (user: admin) - เว้นว่าง = ไม่ใช้</label>"
        "<input name='webpass' type='password' placeholder='" + String(cfg.webPass.length() ? "(ตั้งไว้แล้ว - เว้นว่างไว้ถ้าไม่เปลี่ยน)" : "") +
@@ -1060,14 +1345,14 @@ void handleConfigGet() {
 
   h += "<button>บันทึก</button></form>";
   if (!portalMode) {
-    h += "<div class='card'><h2>ระบบ</h2>"
-         "<a class='btn gray' href='/reboot' onclick=\"return confirm('รีบูต?')\">รีบูต</a>"
-         "<a class='btn warn' href='/wifireset' onclick=\"return confirm('ล้าง WiFi และเข้าโหมดตั้งค่า?')\">ล้าง WiFi</a></div>";
+    h += F("<div class='card'><h2>ระบบ</h2>"
+           "<a class='btn gray' href='/reboot' onclick=\"return confirm('รีบูต?')\">รีบูต</a>"
+           "<a class='btn warn' href='/wifireset' onclick=\"return confirm('ล้าง WiFi และเข้าโหมดตั้งค่า?')\">ล้าง WiFi</a></div>");
   }
   sendPage(h);
 }
 
-void handleConfigPost() {
+APPFN void handleConfigPost() {
   if (!auth()) return;
   String oldSsid = cfg.ssid, oldPass = cfg.pass, oldDev = cfg.device;
   cfg.ssid = server.arg("ssid"); cfg.ssid.trim();
@@ -1087,6 +1372,19 @@ void handleConfigPost() {
   if (server.hasArg("qevery"))   cfg.qEvery = constrain((int)server.arg("qevery").toInt(), 0, 3600);
   if (server.hasArg("wdnet"))    cfg.wdNet = constrain((int)server.arg("wdnet").toInt(), 0, 1440);
   if (server.hasArg("autoupd"))  cfg.autoUpd = server.arg("autoupd").toInt() ? 1 : 0;
+  if (server.hasArg("mqhost")) {
+    String oldHost = cfg.mqHost;
+    cfg.mqHost = server.arg("mqhost"); cfg.mqHost.trim();
+    cfg.mqPort = constrain((int)server.arg("mqport").toInt(), 1, 65535);
+    cfg.mqUser = server.arg("mquser");
+    if (server.arg("mqpass").length()) cfg.mqPass = server.arg("mqpass");
+    if (server.hasArg("clearmqpass")) cfg.mqPass = "";
+    String px = server.arg("mqprefix"); px.trim();
+    cfg.mqPrefix = px.length() ? px : String("ecowitt");
+    cfg.via = server.arg("via").toInt() ? 1 : 0;
+    mqDrop("settings changed");                       // ต่อใหม่ด้วยค่าใหม่ในรอบถัดไป
+    mqLastTry = 0; mqTryEvery = 5000;
+  }
   String pinErr;
   if (server.hasArg("rxpin")) {
     int8_t rx = server.arg("rxpin").toInt(), tx = server.arg("txpin").toInt();
@@ -1126,7 +1424,7 @@ void handleConfigPost() {
   lastRun = 0;   // อ่านรอบใหม่ทันที
 }
 
-void handleModbus() {
+APPFN void handleModbus() {
   if (!auth()) return;
   String act = server.arg("action");
   if (act == "scan") {                    // เริ่ม scan แล้วไปหน้าดูผล (ไม่บล็อก)
@@ -1189,9 +1487,10 @@ const char HELP_HTML[] PROGMEM = R"HELPHTML(<style>.hl button{margin:0 6px 8px 0
 <table><tr><td>สถานะ</td><td>WiFi, POST, % อ่านสำเร็จ, ค่าล่าสุด</td></tr><tr><td>ตั้งค่า</td><td>WiFi, server, Modbus, ขา, ลองซ้ำ, รหัสผ่าน</td></tr>
 <tr><td>Modbus</td><td>Scan หาเซ็นเซอร์ · ดักฟังข้อมูลดิบ · Dump register</td></tr><tr><td>Log</td><td>สรุป + คำแนะนำแก้ปัญหา + log</td></tr><tr><td>เซ็นเซอร์</td><td>อ่าน/ตั้ง address, baud, ล้างฝนสะสม, ตั้งศูนย์ลม</td></tr><tr><td>อัปเดต firmware</td><td>อัปโหลด .bin (หรือใช้ ota_update.bat)</td></tr></table>
 <p><b>ปุ่ม FLASH</b> กดค้าง 5 วินาที = ล้าง WiFi เข้าโหมดตั้งค่า</p>
+<p><b>MQTT (v2.9):</b> ใส่ Broker ที่หน้าตั้งค่า เลือก "ส่งข้อมูลทาง MQTT" ได้ · topic <code>ecowitt/&lt;ชื่อ&gt;/raw</code>, <code>/status</code> (online/offline), <code>/event</code> · รับคำสั่งที่ <code>/cmd</code>: read, info, fwcheck, reboot, interval 30 · server ต้องรันด้วย <code>--mqtt</code></p>
 <p><b>v2.8:</b> ส่งไม่ได้ → เก็บค่าลง flash แล้วส่งย้อนหลัง (ต้องมีเวลา NTP) · watchdog รีบูตเมื่อส่งไม่ได้นาน (ตั้งได้) · อัปเดตเองจาก server ทุก 6 ชม. (server รัน publish_firmware.bat)</p>
 <h3>คำสั่ง Serial (115200, Newline)</h3>
-<p><code>info</code> <code>read</code> <code>scan</code> <code>sniff</code> <code>dump 500 16</code> <code>log</code> <code>logfile</code> <code>queue</code> <code>fwcheck</code> <code>set baud 4800</code> <code>save</code> <code>wifireset</code> <code>webpass clear</code> <code>factory</code> <code>reboot</code></p>
+<p><code>info</code> <code>read</code> <code>scan</code> <code>sniff</code> <code>dump 500 16</code> <code>log</code> <code>logfile</code> <code>queue</code> <code>fwcheck</code> <code>mqtt 192.168.1.10</code> <code>set via 1</code> <code>set baud 4800</code> <code>save</code> <code>wifireset</code> <code>webpass clear</code> <code>factory</code> <code>reboot</code></p>
 <h3>ปัญหาที่พบบ่อย</h3>
 <details><summary>timeout ทุกครั้ง</summary><p>วัดไฟสายน้ำตาล(+)/ดำ ต้องได้ +10–30V ไม่ติดลบ · เช็คชุดขาตรงกับที่ต่อ · สลับ A/B · ต่อกราวด์ร่วม · ใช้ Scan/ดักฟัง</p></details>
 <details><summary>อ่านพลาดบางครั้ง</summary><p>ดูหน้า Log: timeout = สายหลวม/ไฟไม่นิ่ง · CRC = สัญญาณเพี้ยน → เพิ่ม "ลองซ้ำ", ใช้สายตีเกลียว, R 120Ω ปลายสาย</p></details>
@@ -1212,9 +1511,10 @@ const char HELP_HTML[] PROGMEM = R"HELPHTML(<style>.hl button{margin:0 6px 8px 0
 <table><tr><td>Status</td><td>WiFi, POST, read success %, latest values</td></tr><tr><td>Settings</td><td>WiFi, server, Modbus, pins, retries, password</td></tr>
 <tr><td>Modbus</td><td>Scan · sniff raw bytes · dump registers</td></tr><tr><td>Log</td><td>Summary + hints + log</td></tr><tr><td>Sensor</td><td>Read/set address, baud, zero rain, wind zero</td></tr><tr><td>Firmware update</td><td>Upload .bin (or use ota_update.bat)</td></tr></table>
 <p><b>FLASH button</b>: hold 5 s = clear WiFi, enter setup mode</p>
+<p><b>MQTT (v2.9):</b> set the broker in Settings; data can be sent via MQTT · topics <code>ecowitt/&lt;name&gt;/raw</code>, <code>/status</code> (online/offline), <code>/event</code> · commands on <code>/cmd</code>: read, info, fwcheck, reboot, interval 30 · the server must run with <code>--mqtt</code></p>
 <p><b>v2.8:</b> when sending fails, readings are queued in flash and sent later (needs NTP time) · watchdog reboots after a long send failure (configurable) · self-update from the server every 6 h (run publish_firmware.bat on the server)</p>
 <h3>Serial commands (115200, Newline)</h3>
-<p><code>info</code> <code>read</code> <code>scan</code> <code>sniff</code> <code>dump 500 16</code> <code>log</code> <code>logfile</code> <code>queue</code> <code>fwcheck</code> <code>set baud 4800</code> <code>save</code> <code>wifireset</code> <code>webpass clear</code> <code>factory</code> <code>reboot</code></p>
+<p><code>info</code> <code>read</code> <code>scan</code> <code>sniff</code> <code>dump 500 16</code> <code>log</code> <code>logfile</code> <code>queue</code> <code>fwcheck</code> <code>mqtt 192.168.1.10</code> <code>set via 1</code> <code>set baud 4800</code> <code>save</code> <code>wifireset</code> <code>webpass clear</code> <code>factory</code> <code>reboot</code></p>
 <h3>FAQ</h3>
 <details><summary>Always timeout</summary><p>Brown(+)/black must read +10–30V (not negative) · pin preset matches wiring · swap A/B · common ground · use Scan/Sniff</p></details>
 <details><summary>Some reads fail</summary><p>Check the Log page: timeout = loose wires/unstable power · CRC = noise → raise retries, twisted pair, 120Ω at cable end</p></details>
@@ -1235,9 +1535,10 @@ const char HELP_HTML[] PROGMEM = R"HELPHTML(<style>.hl button{margin:0 6px 8px 0
 <table><tr><td>状态</td><td>WiFi、POST、读取成功率、最新数值</td></tr><tr><td>设置</td><td>WiFi、服务器、Modbus、引脚、重试、密码</td></tr>
 <tr><td>Modbus</td><td>扫描 · 监听原始数据 · Dump 寄存器</td></tr><tr><td>Log</td><td>摘要 + 提示 + 日志</td></tr><tr><td>传感器</td><td>读取/设置地址、波特率、雨量清零、风速零点</td></tr><tr><td>固件更新</td><td>上传 .bin（或使用 ota_update.bat）</td></tr></table>
 <p><b>FLASH 按键</b>：长按 5 秒 = 清除 WiFi，进入设置模式</p>
+<p><b>MQTT（v2.9）：</b>在设置页填写 Broker，可选择通过 MQTT 发送数据 · 主题 <code>ecowitt/&lt;名称&gt;/raw</code>、<code>/status</code>（online/offline）、<code>/event</code> · 在 <code>/cmd</code> 接收命令：read、info、fwcheck、reboot、interval 30 · 服务器须以 <code>--mqtt</code> 运行</p>
 <p><b>v2.8：</b>发送失败时读数存入闪存，稍后补发（需 NTP 时间）· 长时间发送失败时看门狗重启（可设置）· 每 6 小时从服务器自动更新（服务器运行 publish_firmware.bat）</p>
 <h3>串口命令（115200，Newline）</h3>
-<p><code>info</code> <code>read</code> <code>scan</code> <code>sniff</code> <code>dump 500 16</code> <code>log</code> <code>logfile</code> <code>queue</code> <code>fwcheck</code> <code>set baud 4800</code> <code>save</code> <code>wifireset</code> <code>webpass clear</code> <code>factory</code> <code>reboot</code></p>
+<p><code>info</code> <code>read</code> <code>scan</code> <code>sniff</code> <code>dump 500 16</code> <code>log</code> <code>logfile</code> <code>queue</code> <code>fwcheck</code> <code>mqtt 192.168.1.10</code> <code>set via 1</code> <code>set baud 4800</code> <code>save</code> <code>wifireset</code> <code>webpass clear</code> <code>factory</code> <code>reboot</code></p>
 <h3>常见问题</h3>
 <details><summary>总是 timeout</summary><p>棕(+)/黑之间须为 +10–30V（不能为负）· 引脚预设与接线一致 · 交换 A/B · 共地 · 使用扫描/监听</p></details>
 <details><summary>有时读取失败</summary><p>查看 Log 页：timeout = 接线松动/电源不稳 · CRC = 干扰 → 增加重试、使用双绞线、线末端加 120Ω</p></details>
@@ -1255,7 +1556,7 @@ document.querySelectorAll('.hl button').forEach(function(b){b.classList.toggle('
 document.querySelectorAll('.hl button').forEach(function(b){b.onclick=function(){set(b.dataset.l)}});set(L);})();</script>
 )HELPHTML";
 
-void handleHelp() {
+APPFN void handleHelp() {
   if (!auth()) return;
   server.setContentLength(CONTENT_LENGTH_UNKNOWN);
   server.send(200, "text/html; charset=utf-8", "");
@@ -1272,7 +1573,7 @@ void handleHelp() {
 }
 
 // ============================================================ Log page
-String statsJson() {
+APPFN String statsJson() {
   uint32_t tot = readOk + readFail;
   String j = "{\"uptime\":" + String(millis() / 1000) + ",\"time\":\"" + (timeValid() ? fmtTime(time(nullptr), 0) : String("")) + "\"";
   j += ",\"reset\":\"" + jsonEsc(resetReason) + "\",\"heap\":" + String(ESP.getFreeHeap());
@@ -1304,7 +1605,7 @@ void handleLogJson() {   // ส่งแบบ chunked ทีละรายก�
   server.sendContent("");   // จบ chunked
 }
 
-void handleLogFile() {
+APPFN void handleLogFile() {
   if (!auth()) return;
   String which = server.arg("f") == "old" ? LOG_FILE_OLD : LOG_FILE;
   File f = LittleFS.open(which, "r");
@@ -1326,10 +1627,7 @@ void handleLogClear() {
   server.send(302);
 }
 
-void handleLogPage() {
-  if (!auth()) return;
-  String h = pageHead("Log");
-  h += F("<style>.lv{font-weight:600}.lv-ERROR{color:#ff8787}.lv-WARN{color:#ffd43b}.lv-INFO{color:#69db7c}.lv-DEBUG{color:#8b98a5}"
+const char LOG_HTML[] PROGMEM = "<style>.lv{font-weight:600}.lv-ERROR{color:#ff8787}.lv-WARN{color:#ffd43b}.lv-INFO{color:#69db7c}.lv-DEBUG{color:#8b98a5}"
          ".logt td{text-align:left;font-family:ui-monospace,Consolas,monospace;font-size:12.5px;vertical-align:top}"
          ".logt td:first-child{white-space:nowrap;color:#8b98a5}.flt button{margin:6px 6px 0 0;padding:6px 12px}"
          ".flt button.on{background:#2b6cb0}.kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px}"
@@ -1373,13 +1671,18 @@ void handleLogPage() {
          "async function load(){try{D=await (await fetch('/api/log')).json();kv(D.stats);hints(D.stats);draw();}catch(e){}}"
          "document.querySelectorAll('.flt button').forEach(b=>b.onclick=()=>{document.querySelectorAll('.flt button').forEach(x=>x.classList.remove('on'));b.classList.add('on');F=b.dataset.f;draw();});"
          "load();setInterval(()=>{if($('auto').checked)load();},5000);"
-         "</script>");
+         "</script>";
+APPFN void handleLogPage() {
+  if (!auth()) return;
+  String h = pageHead("Log");
+  pageFlush(h);
+  server.sendContent_P(LOG_HTML);     // ส่งตรงจาก flash ไม่ใช้ RAM
   sendPage(h);
 }
 
 // ============================================================ /sensor : คำสั่งเซ็นเซอร์ CWT-UWD
 const uint32_t CWT_BAUD[] = { 2400, 4800, 9600, 19200, 38400, 57600, 115200, 1200 };   // index = รหัส 0x07D1
-void handleSensor() {
+APPFN void handleSensor() {
   if (!auth()) return;
   String res;
   if (server.method() == HTTP_POST && !sc.running && !sn.running) {
@@ -1432,6 +1735,7 @@ void handleSensor() {
   }
   String h = pageHead("คำสั่งเซ็นเซอร์");
   if (res.length()) h += "<div class='card'>" + res + "</div>";
+  pageFlush(h);
   h += F("<div class='card'><h2>เซ็นเซอร์ ComWinTop CWT-UWD</h2><p class='muted'>ใช้ address ");
   h += String(cfg.slave) + " @ " + String(cfg.baud);
   h += F(" bps จากหน้าตั้งค่า &middot; คำสั่งเขียนจะเปลี่ยนค่าในเซ็นเซอร์ถาวร</p>"
@@ -1455,14 +1759,14 @@ void handleSensor() {
   sendPage(h);
 }
 
-void handleFwCheck() {
+APPFN void handleFwCheck() {
   if (!auth()) return;
   checkFirmware(true);     // ถ้ามีเวอร์ชันใหม่จะอัปเดตแล้วรีบูตในฟังก์ชันนี้เลย
   server.sendHeader("Location", "/");
   server.send(302);
 }
 
-void handleStatusJson() {
+APPFN void handleStatusJson() {
   if (!auth()) return;
   String j = "{\"fw\":\"" + String(FW_VERSION) + "\",\"device\":\"" + jsonEsc(cfg.device) + "\"";
   j += ",\"mode\":\"" + String(portalMode ? "setup" : "sta") + "\",\"ip\":\"" + WiFi.localIP().toString() + "\"";
@@ -1473,6 +1777,9 @@ void handleStatusJson() {
   j += ",\"error\":" + (lastErr.length() ? "\"" + jsonEsc(lastErr) + "\"" : String("null")) + ",\"regs\":[";
   for (int i = 0; i < lastN; i++) { if (i) j += ','; j += String(lastRegs[i]); }
   j += "],\"queue\":" + String(qCount) + ",\"fw_check\":\"" + jsonEsc(fwCheckMsg) + "\"";
+  j += ",\"mqtt\":{\"host\":\"" + jsonEsc(cfg.mqHost) + "\",\"up\":" + String(mqUp ? "true" : "false") +
+       ",\"state\":\"" + jsonEsc(mqState) + "\",\"via\":\"" + String(cfg.via ? "mqtt" : "http") + "\",\"pub_ok\":" + String(mqPubOk) +
+       ",\"pub_fail\":" + String(mqPubFail) + ",\"connects\":" + String(mqConnects) + "}";
   j += ",\"stats\":" + statsJson() + "}";
   server.sendHeader("Access-Control-Allow-Origin", "*");
   server.send(200, "application/json", j);
@@ -1510,7 +1817,7 @@ void handleNotFound() {
   server.send(404, "text/plain", "not found");
 }
 
-void setupWeb() {
+APPFN void setupWeb() {
   server.on("/", handleRoot);
   server.on("/config", HTTP_GET, handleConfigGet);
   server.on("/config", HTTP_POST, handleConfigPost);
@@ -1563,7 +1870,7 @@ void startPortal() {
   Serial.printf("SETUP MODE: ต่อ WiFi \"%s\" แล้วเปิด http://192.168.4.1\n", ap.c_str());
 }
 
-bool connectWiFi() {
+APPFN bool connectWiFi() {
   if (!cfg.ssid.length()) return false;
   WiFi.mode(WIFI_STA);
   WiFi.hostname(cfg.device);
@@ -1591,7 +1898,7 @@ bool connectWiFi() {
 }
 
 // ============================================================ Serial commands
-void handleCmd(String c) {
+APPFN void handleCmd(String c) {
   c.trim();
   if (!c.length()) return;
   int a = 0, b = 0;
@@ -1616,6 +1923,12 @@ void handleCmd(String c) {
                                        (unsigned long)qPos, (unsigned long)qDropped, cfg.qEvery);
   else if (c == "queue clear") { LittleFS.remove(QUEUE_FILE); qCount = qPos = 0; Serial.println("queue cleared"); }
   else if (c == "fwcheck") { checkFirmware(true); Serial.println(fwCheckMsg); }
+  else if (c.startsWith("mqtt ")) {          // mqtt <host> | mqtt off
+    String hst = c.substring(5); hst.trim();
+    cfg.mqHost = hst == "off" ? String("") : hst;
+    mqDrop("settings changed"); mqLastTry = 0; mqTryEvery = 5000;
+    Serial.printf("mqtt host = %s (พิมพ์ save เพื่อบันทึก)\n", cfg.mqHost.length() ? cfg.mqHost.c_str() : "(off)");
+  }
   else if (c == "wifireset") wifiReset();
   else if (c == "webpass clear") {
     cfg.webPass = "";
@@ -1643,6 +1956,8 @@ void handleCmd(String c) {
     else if (k == "qevery") cfg.qEvery = constrain(a, 0, 3600);
     else if (k == "wdnet") cfg.wdNet = constrain(a, 0, 1440);
     else if (k == "autoupd") cfg.autoUpd = a ? 1 : 0;
+    else if (k == "via") { cfg.via = a ? 1 : 0; }
+    else if (k == "mqport") { cfg.mqPort = constrain(a, 1, 65535); mqDrop("settings changed"); }
     else if (k == "de") { cfg.dePin = pinAllowed(a, false) ? a : -1; applyDePin(); }
     else if (k == "re") { cfg.rePin = pinAllowed(a, false) ? a : -1; applyDePin(); }
     else if (k == "rx" && pinAllowed(a, true)) { cfg.rxPin = a; rsBegin(); }
@@ -1651,7 +1966,7 @@ void handleCmd(String c) {
     info(Serial);
     Serial.println("(พิมพ์ save เพื่อบันทึกถาวร)");
   } else {
-    Serial.println("คำสั่ง: scan | sniff | log | logfile | queue | queue clear | fwcheck | webpass clear | factory | dump <start> <count> | read | info | set addr|baud|func|start|count|interval|rx|tx|de|re|qevery|wdnet|autoupd <n> | save | wifireset | reboot");
+    Serial.println("คำสั่ง: scan | sniff | log | logfile | queue | queue clear | fwcheck | mqtt <host>|off | webpass clear | factory | dump <start> <count> | read | info | set addr|baud|func|start|count|interval|rx|tx|de|re|qevery|wdnet|autoupd|via|mqport <n> | save | wifireset | reboot");
   }
 }
 
@@ -1725,5 +2040,6 @@ void loop() {
     if (qCount && millis() - lastDrain > 1500) { lastDrain = millis(); queueDrain(); }
   }
   watchdog();
-  if (!sc.running && !sn.running) checkFirmware(false);
+  mqLoop();
+  if (!sc.running && !sn.running) { mqRunCmd(); checkFirmware(false); }
 }

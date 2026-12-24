@@ -455,12 +455,17 @@ def _aggregate(vals, how):
 def api_ingest():
     if cfg.ingest_token and request.headers.get("X-Token") != cfg.ingest_token:
         return jsonify(ok=False, error="bad token"), 401
-    d = request.get_json(silent=True)
+    code, body = ingest_payload(request.get_json(silent=True), "http")
+    return jsonify(body), code
+
+
+def ingest_payload(d, via="http"):
+    """ประมวลผลข้อมูลจาก ESP (มาทาง HTTP หรือ MQTT ก็ใช้ทางเดียวกัน) -> (HTTP status, dict)"""
     if not isinstance(d, dict) or "device" not in d:
-        return jsonify(ok=False, error="JSON with 'device' required"), 400
+        return 400, {"ok": False, "error": "JSON with 'device' required"}
     regs = d.get("regs") or []
     if not isinstance(regs, list) or not all(isinstance(x, int) and 0 <= x <= 0xFFFF for x in regs):
-        return jsonify(ok=False, error="regs must be list of uint16"), 400
+        return 400, {"ok": False, "error": "regs must be list of uint16"}
     start = int(d.get("start", 0))
     device = str(d["device"])[:64]
     values = decode_regs(regs, start, load_map()) if regs else {}
@@ -479,7 +484,7 @@ def api_ingest():
     with store.lock:
         if backfill and store.conn.execute("SELECT 1 FROM rs485_readings WHERE device=? AND ts=? LIMIT 1",
                                            (device, ts)).fetchone():
-            return jsonify(ok=True, values=values, duplicate=True)
+            return 200, {"ok": True, "values": values, "duplicate": True}
         store.conn.execute(
             'INSERT INTO rs485_readings (ts, device, start, regs, "values", error) VALUES (?,?,?,?,?,?)',
             (ts, device, start, json.dumps(regs), json.dumps(values), err))
@@ -487,12 +492,12 @@ def api_ingest():
     if backfill:
         log.info("RS485 %s backfill %s", device, ts)
         _insights_cache.pop(device, None)
-        return jsonify(ok=True, values=values, backfill=True)
+        return 200, {"ok": True, "values": values, "backfill": True}
     row = {"ts": ts, "device": device, "start": start, "regs": regs, "values": values, "error": err,
            "slave": d.get("slave"), "func": d.get("func"), "baud": d.get("baud"),
            "rssi": d.get("rssi"), "uptime": d.get("uptime"),
            "ip": d.get("ip"), "fw": d.get("fw"), "diag": d.get("diag") if isinstance(d.get("diag"), dict) else None,
-           "seen": time.time(), "queue": d.get("queue")}
+           "seen": time.time(), "queue": d.get("queue"), "via": via}
     prev = rs485_latest.get(device)
     if err and not regs and prev:
         # อ่านพลาด: แสดงค่าดีล่าสุดไว้ก่อน พร้อมแจ้ง error
@@ -512,8 +517,57 @@ def api_ingest():
         if ins.get("aqi"):
             extra["aqi"] = ins["aqi"]["aqi"]
         mqtt.publish(device, values, all_fields(), extra)
-    log.info("RS485 %s %s %s", device, values or regs, f"error={err}" if err else "")
-    return jsonify(ok=True, values=values)
+    log.info("RS485 %s [%s] %s %s", device, via, values or regs, f"error={err}" if err else "")
+    return 200, {"ok": True, "values": values}
+
+
+# ---------------------------------------------------------------- MQTT จาก ESP (สถานะ / ผลคำสั่ง)
+esp_mqtt = {}      # device -> {"status": "online"|"offline", "since": ts, "event": {...}}
+
+
+def on_mqtt_raw(device, d):
+    code, body = ingest_payload(d, "mqtt")
+    if code != 200:
+        log.warning("MQTT raw from %s rejected: %s", device, body.get("error"))
+
+
+def on_mqtt_status(device, text):
+    st = "online" if text == "online" else "offline" if text == "offline" else None
+    if not st:
+        return
+    info = esp_mqtt.setdefault(device, {})
+    info.update(status=st, since=datetime.now().isoformat(timespec="seconds"))
+    log.info("ESP %s MQTT %s", device, st)
+    socketio.emit("device_mqtt", {"device": device, **info})
+    # LWT offline = ESP หลุดจาก broker จริง (ไม่ต้องรอ --stale-min)
+    if st == "offline" and device in rs485_latest and device_online.get(device, True):
+        mark_online(device, False)
+
+
+def on_mqtt_event(device, ev):
+    ev = {**ev, "time": datetime.now().isoformat(timespec="seconds")}
+    esp_mqtt.setdefault(device, {})["event"] = ev
+    log.info("ESP %s event %s", device, ev)
+    socketio.emit("device_event", {"device": device, **ev})
+
+
+ESP_COMMANDS = ("read", "reboot", "fwcheck", "info")
+
+
+@app.route("/api/devices/<device>/cmd", methods=["POST"])
+def api_device_cmd(device):
+    if not _admin_ok():
+        return jsonify(ok=False, error="bad token"), 403
+    if not mqtt:
+        return jsonify(ok=False, error="server is not running with --mqtt"), 400
+    cmd = str((request.get_json(silent=True) or {}).get("cmd", "")).strip()
+    ok_cmd = cmd in ESP_COMMANDS or (cmd.startswith("interval ") and cmd[9:].isdigit() and 2 <= int(cmd[9:]) <= 3600)
+    if not ok_cmd or not device.replace("-", "").replace("_", "").isalnum():
+        return jsonify(ok=False, error="unknown command or device"), 400
+    if not mqtt.send_cmd(device, cmd):
+        return jsonify(ok=False, error="MQTT broker not connected"), 503
+    log.info("command %s -> %s", cmd, device)
+    return jsonify(ok=True, sent=cmd)
 
 
 @app.route("/api/rs485/latest")
@@ -617,7 +671,8 @@ def device_list():
         out.append({"device": dev, "online": device_online.get(dev, True), "last_ts": r.get("ts"),
                     "age_s": round(time.time() - seen) if seen else None, "ip": r.get("ip"), "fw": r.get("fw"),
                     "rssi": r.get("rssi"), "uptime": r.get("uptime"), "diag": r.get("diag"),
-                    "queue": r.get("queue"), "error": r.get("error"),
+                    "queue": r.get("queue"), "error": r.get("error"), "via": r.get("via"),
+                    "mqtt": esp_mqtt.get(dev),
                     "rows_24h": cnt["n"] or 0, "errors_24h": cnt["e"] or 0})
     return out
 
@@ -686,7 +741,8 @@ def api_system():
                    hourly_rows=store.query("SELECT COUNT(*) AS n FROM rs485_hourly")[0]["n"],
                    maintenance=maint.last if maint else None,
                    uploads=uploader.status if uploader else {},
-                   mqtt=bool(mqtt), webhook=bool(webhook), firmware=firmware_info())
+                   mqtt={"host": mqtt.host, "connected": mqtt.connected, "prefix": mqtt.prefix, **mqtt.stats} if mqtt else None,
+                   webhook=bool(webhook), firmware=firmware_info())
 
 
 # ---------------------------------------------------------------- calibration API
@@ -937,7 +993,8 @@ def main(argv=None):
         webhook = Webhook(cfg.alert_webhook)
     if cfg.mqtt:
         try:
-            mqtt = MqttBridge(cfg.mqtt, cfg.mqtt_user, cfg.mqtt_password, cfg.mqtt_prefix)
+            mqtt = MqttBridge(cfg.mqtt, cfg.mqtt_user, cfg.mqtt_password, cfg.mqtt_prefix,
+                              on_raw=on_mqtt_raw, on_status=on_mqtt_status, on_event=on_mqtt_event)
         except RuntimeError as e:
             log.error("%s", e)
     uploader = Uploader(upload_obs, cfg.upload_interval, cfg.wu_id, cfg.wu_key, cfg.windy_id, cfg.windy_password)

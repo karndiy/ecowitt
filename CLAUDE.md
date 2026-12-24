@@ -34,7 +34,7 @@ WS90 ))) 433.92 MHz ))) RTL-SDR → rtl_433 -F json → app.py → SQLite (ws90.
 | `templates/summary.html` | `/summary`: daily max/min temp, daily + monthly rain (Chart.js), SVG wind rose (single-hue blue ramp by speed), min/avg/max table |
 | `templates/devices.html` | `/devices`: device table (online, fw + update badge, read %, queue, links), calibration editor, system status |
 | `static/sw.js`, `static/icon-*.png` | PWA service worker (network-first, never caches `/api`, `/socket.io`, `/firmware`) and icons; manifest served by `/manifest.webmanifest` |
-| `tests/` | pytest suite (37 tests): `weather_calc`, API with Flask test client + temp DB, maintenance, firmware manifest, integrations params |
+| `tests/` | pytest suite (43 tests, incl. MQTT): `weather_calc`, API with Flask test client + temp DB, maintenance, firmware manifest, integrations params |
 | `.github/workflows/ci.yml` | pytest on Ubuntu (3.10, 3.12) + Windows, and arduino-cli compile of the firmware (artifact .bin) |
 | `publish_firmware.bat/.ps1` | Compile and copy to `firmware_bin/esp8266_rs485-<FW_VERSION>.bin` (keeps 3) for ESP auto-update |
 | `install_autostart.bat`, `run_server.bat`, `run_hidden.vbs` | Windows autostart via schtasks (ONLOGON, or ONSTART as SYSTEM with `system`); loop restarts the server; args from `server_args.txt`. Batch files are ASCII + CRLF on purpose (UTF-8 Thai in .bat is unreliable); `run_server.bat` uses `ping` as a delay because `timeout` fails without a console |
@@ -124,6 +124,10 @@ wind_max_m_s, uvi, light_lux, flags, rain_mm, supercap_V, firmware, data, mic, r
 - `_rs485_rows()` merges `rs485_hourly` (downsampled) and raw rows, ordered by ts; `/api/rs485/history` accepts up to 366 days.
 - **Dashboard additions:** insight cards (`#rsIns`), device `<select id="rsSel">` (localStorage `rsdev`, shared with `/summary`), red offline banner, 🔔 browser notifications (hidden unless `isSecureContext`, i.e. localhost/https), kiosk mode (`html.kiosk`, `?kiosk=1` or 🖥, sessionStorage, Wake Lock, reload every 6 h), PWA manifest + service worker (registers only on localhost/https).
 - ESP payload: `{"device","slave","func","baud","start","regs":[uint16...],"rssi","uptime","error":null|"text"}`.
+- **Firmware v2.9.0: MQTT client** hand-rolled MQTT 3.1.1 QoS 0 (no library). Protocol code sits between `// MQTT-PROTO-BEGIN` / `// MQTT-PROTO-END` as templates over a writer/reader, so it is host-testable with POSIX sockets against a real mosquitto (done: CONNACK, auth, 2-byte remaining length, SUBACK, incoming PUBLISH, PINGRESP, LWT on abrupt close, and end to end with `app.py --mqtt`). Config keys `mqhost` (empty = off), `mqport`, `mquser`, `mqpass`, `mqprefix` (default `ecowitt`), `via` (0 = HTTP, 1 = MQTT). Topics `<prefix>/<device>/raw` (same JSON as HTTP ingest), `/status` (retained `online`, LWT `offline`), `/event` (`{cmd, ok, msg, fw}`), subscribe `/cmd` (`read`, `info`, `fwcheck`, `reboot`, `interval N`). `mqLoop()` reconnects with backoff 5→60 s, pings every 30 s, drops after 95 s silence; commands are stored in `mqPendingCmd` and run by `mqRunCmd()` from `loop()`. `sendBody()` routes live and queued data by `cfg.via`. Serial `mqtt <host>|off`, `set via|mqport N`.
+  - **Link-time gotcha (core 3.1.2):** `__wrap_system_restart_local` tail-jumps (`j`, ±128 KB) to `postmortem_report`; sketch code that ends up between them breaks the link with "dangerous relocation: j: cannot encode". Fix in the sketch: big functions carry `APPFN` (`section(".irom0.text.app")`, placed after all core code by the linker script) and `#pragma GCC optimize("no-optimize-sibling-calls")`. Gap is now ~100 KB. **Tag new large functions with `APPFN`.** RAM 54.2 KB static, binary ~494 KB.
+- **Server MQTT (two-way):** `MqttBridge` subscribes `<prefix>/+/raw|status|event` on connect (re-subscribes and re-announces HA discovery after reconnect), routes via `handle(topic, payload)` to `on_mqtt_raw` (→ `ingest_payload(d, "mqtt")`, the same function the HTTP route uses; token not checked, broker auth is the gate), `on_mqtt_status` (LWT `offline` → `mark_online(dev, False)` at once) and `on_mqtt_event` (Socket.IO `device_event`, kept in `esp_mqtt[dev]`). `POST /api/devices/<device>/cmd {"cmd"}` (admin token, whitelist) → `send_cmd`. `/api/devices` adds `via` and `mqtt`; `/api/system` `mqtt` is `{host, connected, prefix, raw, bad, cmd}` or null. Tests: `tests/test_mqtt.py` (fake client + real mosquitto if installed; CI installs it).
+- **Firmware v2.8.1** fixes blank (white) `/config` and `/log` pages on hardware: pages were built as one big String and `sendPage()` then copied it (`html + PAGE_TAIL`); with ~26 KB heap the allocation failed and an empty body was sent. Now `sendPage()` sends chunked (`pageStart()`, no copy), big handlers call `pageFlush(h)` between sections, the log page body is `LOG_HTML` in PROGMEM sent with `sendContent_P`, and config-page literals use `F()`. RAM 52.2 KB static. **Rule: never build a whole page in one String; flush in parts.**
 - **Firmware v2.8.0** (`FW_VERSION`), built against the real core 3.1.2: RAM 53.7 KB static, binary ~484 KB. New in 2.8.0:
   - **Offline queue** `/queue.txt` (lines `epoch,start,r1,...`, cap 64 KB): `queueAdd()` when POST fails or WiFi is down, at most one record per `cfg.qEvery` s (default 60, config key `qevery`, 0 = off), only when NTP time is valid. `queueDrain()` sends up to 5 records per call (every 1.5 s in `loop()`) with `"ts":epoch` after a successful live POST; file offset `qPos` in RAM, file removed when done (a reboot mid-drain resends; the server dedups). Payload has `"queue": qCount`. Serial `queue`, `queue clear`.
   - **Watchdog** `watchdog()`: re-init RS485 at 20/60/180/540… consecutive failed reads; reboot after WiFi lost > 10 min; reboot after no successful POST for `cfg.wdNet` min (default 60, key `wdnet`, 0 = off).
@@ -163,6 +167,8 @@ wind_max_m_s, uvi, light_lux, flags, rain_mm, supercap_V, firmware, data, mic, r
 | `GET /api/system` | db size, row counts, last maintenance, upload status, mqtt/webhook flags, firmware info |
 | `GET/POST /api/calibration` | read / replace `calibration.json` (POST needs `X-Token` if admin/ingest token set) |
 | `GET /firmware/manifest.json`, `/firmware/<bin>` | `{version, file, size, url}` for ESP auto update |
+| `POST /api/devices/<device>/cmd` | `{"cmd": "read"|"info"|"fwcheck"|"reboot"|"interval N"}` → MQTT `<prefix>/<device>/cmd` (needs `--mqtt`, admin token if set) |
+| Socket.IO `device_mqtt`, `device_event` | ESP MQTT status changes / command results |
 | `GET /summary`, `/devices`, `/manifest.webmanifest`, `/sw.js` | pages / PWA |
 
 ## 5. Domain rules (important; don't break these)
@@ -184,7 +190,7 @@ wind_max_m_s, uvi, light_lux, flags, rain_mm, supercap_V, firmware, data, mic, r
 
 ## 7. Testing
 
-`python -m pytest` (requirements-dev.txt): 37 tests, run in CI. The `server` fixture in `tests/conftest.py` calls `app.main([...])` with a temp DB and resets module globals. Manual checks:
+`python -m pytest` (requirements-dev.txt): 43 tests, run in CI. The `server` fixture in `tests/conftest.py` calls `app.main([...])` with a temp DB and resets module globals. Manual checks:
 1. `python app.py --source demo`, open the page, and confirm the cards update every ~9 s.
 2. Pipe sample lines through stdin, including a non-WS90 model, a garbage line and a rain-counter reset. Then check `/api/latest` with `today.rain_today`.
 
@@ -211,7 +217,7 @@ Priority order. Confirm with Karn before starting big items.
 9. **Config file** (`config.toml`) instead of a long CLI.
 10. ~~Calibration~~ done for RS485 (`calibration.json`, `/devices`); WS90 not yet.
 11. **Hardware UART** for RS485 (no rewiring: RX = UART0 swapped to GPIO13/D7, TX = Serial1 GPIO2/D4; diagram `firmware/wiring_hw_uart.svg`). Proposed to Karn, not chosen yet. Might fix the ~35% read failures if they come from SoftwareSerial timing.
-12. Firmware 2.8.0 is compiled but **not yet run on hardware**; the device is still on 2.5.1.
+12. Firmware 2.9.0 is compiled (MQTT protocol host-tested against mosquitto) but **not yet run on hardware**. The board reported blank /config and /log pages on 2.8.x (fixed in 2.8.1 by chunked pages).
 
 ## 9. Don'ts
 

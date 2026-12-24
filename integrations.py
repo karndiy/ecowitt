@@ -73,25 +73,97 @@ HA_CLASSES = {  # field -> (device_class, unit, state_class)
 
 
 class MqttBridge:
-    def __init__(self, host, user=None, password=None, prefix="ecowitt", discovery_prefix="homeassistant"):
-        try:
-            import paho.mqtt.client as mqtt
-        except ImportError as e:
-            raise RuntimeError("ต้องติดตั้ง paho-mqtt ก่อน:  pip install paho-mqtt") from e
+    """เชื่อม MQTT broker สองทาง
+    ออก:  <prefix>/<device>/state (ค่าที่แปลงแล้ว, retained), /availability, HA discovery, <prefix>/server/status
+    เข้า: <prefix>/+/raw    ข้อมูลดิบจาก ESP (JSON เดียวกับ POST /api/ingest) -> on_raw(device, dict)
+          <prefix>/+/status online/offline ของ ESP (LWT)                     -> on_status(device, text)
+          <prefix>/+/event  ผลของคำสั่ง                                        -> on_event(device, dict)
+    ส่งคำสั่ง: send_cmd(device, "read") -> <prefix>/<device>/cmd
+    """
+
+    def __init__(self, host, user=None, password=None, prefix="ecowitt", discovery_prefix="homeassistant",
+                 on_raw=None, on_status=None, on_event=None, client=None):
         h, _, p = host.partition(":")
+        self.host = f"{h}:{p or 1883}"
         self.prefix, self.disc = prefix, discovery_prefix
         self.announced = set()
-        try:
-            self.c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="ecowitt-dashboard")
-        except AttributeError:      # paho-mqtt 1.x
-            self.c = mqtt.Client(client_id="ecowitt-dashboard")
+        self.connected = False
+        self.on_raw, self.on_status, self.on_event = on_raw, on_status, on_event
+        self.stats = {"raw": 0, "bad": 0, "cmd": 0}
+        if client is None:                       # ทดสอบส่ง client ปลอมเข้ามาได้
+            try:
+                import paho.mqtt.client as mqtt
+            except ImportError as e:
+                raise RuntimeError("ต้องติดตั้ง paho-mqtt ก่อน:  pip install -r requirements-optional.txt") from e
+            try:
+                client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="ecowitt-dashboard")
+            except AttributeError:               # paho-mqtt 1.x
+                client = mqtt.Client(client_id="ecowitt-dashboard")
+        self.c = client
         if user:
             self.c.username_pw_set(user, password)
         self.c.will_set(f"{prefix}/server/status", "offline", retain=True)
+        self.c.on_connect = self._on_connect
+        self.c.on_disconnect = self._on_disconnect
+        self.c.on_message = self._on_message
+        self.c.reconnect_delay_set(1, 60)
         self.c.connect_async(h, int(p or 1883), keepalive=60)
         self.c.loop_start()
-        self.c.publish(f"{prefix}/server/status", "online", retain=True)
-        log.info("MQTT -> %s (prefix %s, HA discovery %s)", host, prefix, discovery_prefix)
+        log.info("MQTT -> %s (prefix %s, HA discovery %s)", self.host, prefix, discovery_prefix)
+
+    # paho เรียก callback ด้วยจำนวนอาร์กิวเมนต์ต่างกันระหว่าง v1/v2 -> รับแบบยืดหยุ่น
+    def _on_connect(self, client, userdata, flags, rc, *args):
+        code = getattr(rc, "value", rc)
+        if code not in (0, None) and str(rc) != "Success":
+            log.error("MQTT broker refused: %s", rc)
+            return
+        self.connected = True
+        self.announced.clear()                   # ประกาศ HA discovery ใหม่ (เช่น broker รีสตาร์ท)
+        client.publish(f"{self.prefix}/server/status", "online", retain=True)
+        for leaf in ("raw", "status", "event"):
+            client.subscribe(f"{self.prefix}/+/{leaf}")
+        log.info("MQTT connected %s, subscribed %s/+/raw|status|event", self.host, self.prefix)
+
+    def _on_disconnect(self, client, userdata, *args):
+        if self.connected:
+            log.warning("MQTT disconnected from %s (paho will reconnect)", self.host)
+        self.connected = False
+
+    def _on_message(self, client, userdata, msg):
+        self.handle(msg.topic, msg.payload)
+
+    def handle(self, topic, payload):
+        """แยก topic <prefix>/<device>/<leaf> แล้วส่งต่อ (เรียกตรงจาก test ได้)"""
+        parts = topic.split("/")
+        if len(parts) < 3 or "/".join(parts[:-2]) != self.prefix:
+            return
+        device, leaf = parts[-2], parts[-1]
+        if device == "server":
+            return
+        try:
+            text = payload.decode("utf-8", "replace") if isinstance(payload, (bytes, bytearray)) else str(payload)
+            if leaf == "raw" and self.on_raw:
+                d = json.loads(text)
+                if not isinstance(d, dict):
+                    raise ValueError("not an object")
+                d.setdefault("device", device)
+                self.stats["raw"] += 1
+                self.on_raw(device, d)
+            elif leaf == "status" and self.on_status:
+                self.on_status(device, text.strip())
+            elif leaf == "event" and self.on_event:
+                d = json.loads(text)
+                self.on_event(device, d if isinstance(d, dict) else {"msg": str(d)})
+        except Exception as e:                   # ข้อมูลเสียต้องไม่ทำให้ thread ของ paho ตาย
+            self.stats["bad"] += 1
+            log.warning("MQTT bad message on %s: %s", topic, e)
+
+    def send_cmd(self, device, cmd):
+        if not self.connected:
+            return False
+        self.stats["cmd"] += 1
+        info = self.c.publish(f"{self.prefix}/{device}/cmd", cmd)
+        return getattr(info, "rc", 0) == 0
 
     def _announce(self, device, fields):
         for f in fields:

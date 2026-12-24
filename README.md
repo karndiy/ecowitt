@@ -202,3 +202,14 @@ pip install -r requirements-dev.txt
 python -m pytest
 ```
 GitHub Actions (`.github/workflows/ci.yml`) รัน pytest บน Linux/Windows และคอมไพล์ firmware ทุกครั้งที่ push
+
+## MQTT ทั้ง server และ ESP8266 (firmware v2.9.0)
+- **ESP:** มี MQTT client ในตัว ไม่ต้องลงไลบรารีเพิ่ม ตั้งค่าที่หน้าตั้งค่า (การ์ด MQTT) ได้แก่ Broker, Port, User, Password, prefix และช่องทางส่งข้อมูล (HTTP หรือ MQTT)
+  - `ecowitt/<device>/raw`: ข้อมูลดิบ (JSON เดียวกับ HTTP)
+  - `/status`: online/offline แบบ retained (LWT)
+  - `/event`: ผลของคำสั่ง
+  - `/cmd`: รับคำสั่ง `read`, `info`, `fwcheck`, `reboot`, `interval <n>`
+- **Server:** `--mqtt <broker> --mqtt-user <u> --mqtt-password <p>` สมัครรับ `ecowitt/+/raw|status|event` แล้วส่งเข้าที่เดียวกับ HTTP (แปลงค่า ปรับเทียบ บันทึก กราฟ) ESP หลุดจะรู้ทันทีจาก LWT และส่งค่าที่แปลงแล้วให้ Home Assistant เหมือนเดิม
+- **ส่งคำสั่งหา ESP:** ปุ่มในหน้า 📡 `/devices` หรือ `POST /api/devices/<device>/cmd {"cmd":"info"}`
+- **Broker:** ติดตั้ง Mosquitto (วิธีอยู่ในคู่มือ `/help` หัวข้อ 11) แล้วเพิ่ม `listener 1883` และ password file
+- ไม่มี TLS ใช้ใน LAN เท่านั้น

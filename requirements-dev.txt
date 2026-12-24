@@ -1,3 +1,4 @@
 # สำหรับรันชุดทดสอบ:  pip install -r requirements-dev.txt  แล้ว  python -m pytest
 -r requirements.txt
 pytest>=7
+paho-mqtt>=1.6   # ทดสอบ MQTT (ทดสอบกับ mosquitto จริงถ้าติดตั้งไว้)

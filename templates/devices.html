@@ -31,6 +31,7 @@
     padding: 5px 8px; font: inherit; font-size: 13px; text-decoration: none; }
   button { cursor: pointer; }
   button.primary { background: #1971c2; color: #fff; border-color: #1971c2; }
+  button.cmd { padding: 3px 8px; font-size: 12px; margin: 1px 0; }
   input[type=number] { width: 90px; text-align: right; }
   table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
   th, td { border-bottom: 1px solid var(--line); padding: 7px 8px; text-align: left; white-space: nowrap; }
@@ -53,7 +54,7 @@
 </header>
 <main>
   <div class="panel"><h2 data-i18n="devices">อุปกรณ์ ESP8266</h2><table id="devs"></table>
-    <p class="muted" id="fwNote"></p></div>
+    <p id="cmdMsg" style="font-size:13px"></p><p class="muted" id="fwNote"></p></div>
   <div class="panel"><h2 data-i18n="cal">ปรับเทียบค่า (Calibration)</h2>
     <p class="muted" data-i18n="cal_hint">ค่าใหม่ = ค่าที่อ่านได้ × ตัวคูณ + ค่าชดเชย  ใช้กับข้อมูลที่เข้ามาหลังบันทึกเท่านั้น (ข้อมูลเก่าไม่เปลี่ยน, register ดิบยังเก็บไว้)</p>
     <div class="ctl" style="margin-bottom:10px">
@@ -76,7 +77,10 @@ const I18N = {
     fw_none: 'ยังไม่มีไฟล์ firmware ในโฟลเดอร์ firmware_bin (รัน publish_firmware.bat เพื่อเผยแพร่)', upd: '⬆ {0}',
     db: 'ฐานข้อมูล', size: 'ขนาด', raw_rows: 'แถวดิบ RS485', hourly: 'แถวรายชั่วโมง (ย่อแล้ว)', maint: 'ดูแลฐานข้อมูลล่าสุด',
     never: 'ยังไม่เคยรัน (รันหลังเปิด server 2 นาที)', uploads: 'ส่งข้อมูลออก', mqtt: 'MQTT', webhook: 'Webhook แจ้งเตือน',
-    on: 'เปิด', off: 'ปิด', none: 'ไม่ได้ตั้ง' },
+    on: 'เปิด', off: 'ปิด', none: 'ไม่ได้ตั้ง',
+    via: 'ส่งทาง', cmds: 'คำสั่ง (MQTT)', c_read: 'อ่านเดี๋ยวนี้', c_info: 'ข้อมูล', c_fw: 'เช็ค firmware', c_reboot: 'รีบูต',
+    sure_reboot: 'รีบูต {0}?', sent: 'ส่งคำสั่ง "{0}" แล้ว รอผล...', last_ev: 'ผลล่าสุด', mqtt_need: 'ต้องรัน server ด้วย --mqtt และตั้ง MQTT ใน ESP (v2.9+) ถึงจะส่งคำสั่งได้',
+    mq_conn: 'เชื่อมต่อแล้ว', mq_down: 'ยังไม่เชื่อมต่อ', mq_msgs: 'รับข้อมูล {0} · ผิดรูปแบบ {1} · ส่งคำสั่ง {2}' },
   en: { title: 'Devices & system', back: 'Dashboard', devices: 'ESP8266 devices', cal: 'Calibration',
     cal_hint: 'New value = reading × factor + offset. Applies only to data received after saving (old data unchanged; raw registers are kept).',
     apply_to: 'Apply to', all: 'All devices (*)', save: 'Save', system: 'System', device: 'Device', state: 'State',
@@ -86,7 +90,10 @@ const I18N = {
     fw_none: 'No firmware file in firmware_bin yet (run publish_firmware.bat to publish)', upd: '⬆ {0}',
     db: 'Database', size: 'Size', raw_rows: 'RS485 raw rows', hourly: 'Hourly rows (downsampled)', maint: 'Last maintenance',
     never: 'Not run yet (runs 2 min after server start)', uploads: 'Uploads', mqtt: 'MQTT', webhook: 'Alert webhook',
-    on: 'On', off: 'Off', none: 'Not set' },
+    on: 'On', off: 'Off', none: 'Not set',
+    via: 'Via', cmds: 'Commands (MQTT)', c_read: 'Read now', c_info: 'Info', c_fw: 'Check firmware', c_reboot: 'Reboot',
+    sure_reboot: 'Reboot {0}?', sent: 'Command "{0}" sent, waiting for result...', last_ev: 'Last result', mqtt_need: 'Commands need the server running with --mqtt and MQTT set on the ESP (v2.9+)',
+    mq_conn: 'connected', mq_down: 'not connected', mq_msgs: 'data {0} · bad {1} · commands {2}' },
   zh: { title: '设备与系统', back: '仪表板', devices: 'ESP8266 设备', cal: '校准',
     cal_hint: '新值 = 读数 × 系数 + 偏移。仅作用于保存后收到的数据（旧数据不变，原始寄存器保留）。',
     apply_to: '应用于', all: '所有设备 (*)', save: '保存', system: '系统', device: '设备', state: '状态',
@@ -96,7 +103,10 @@ const I18N = {
     fw_none: 'firmware_bin 中暂无固件文件（运行 publish_firmware.bat 发布）', upd: '⬆ {0}',
     db: '数据库', size: '大小', raw_rows: 'RS485 原始行', hourly: '每小时行（已压缩）', maint: '最近维护',
     never: '尚未运行（服务器启动 2 分钟后运行）', uploads: '数据上传', mqtt: 'MQTT', webhook: '告警 Webhook',
-    on: '开', off: '关', none: '未设置' },
+    on: '开', off: '关', none: '未设置',
+    via: '方式', cmds: '命令（MQTT）', c_read: '立即读取', c_info: '信息', c_fw: '检查固件', c_reboot: '重启',
+    sure_reboot: '重启 {0}？', sent: '已发送命令 "{0}"，等待结果...', last_ev: '最近结果', mqtt_need: '需要服务器以 --mqtt 运行，且 ESP（v2.9+）已设置 MQTT 才能发送命令',
+    mq_conn: '已连接', mq_down: '未连接', mq_msgs: '数据 {0} · 错误 {1} · 命令 {2}' },
 };
 let LANG = 'th';
 try { LANG = localStorage.getItem('lang') || (navigator.language || 'en').slice(0, 2); } catch (e) {}
@@ -112,7 +122,7 @@ let DEV = null, SYS = null, CAL = null, calDev = '*';
 
 function drawDevices() {
   const fw = SYS?.firmware;
-  $('devs').innerHTML = `<tr><th>${t('device')}</th><th>${t('state')}</th><th>${t('last')}</th><th>IP</th><th>fw</th><th>WiFi</th><th>${t('read')}</th><th>${t('rows')}</th><th>${t('queue')}</th><th>${t('links')}</th></tr>` +
+  $('devs').innerHTML = `<tr><th>${t('device')}</th><th>${t('state')}</th><th>${t('last')}</th><th>IP</th><th>fw</th><th>WiFi</th><th>${t('read')}</th><th>${t('rows')}</th><th>${t('queue')}</th><th>${t('via')}</th><th>${t('links')}</th><th>${t('cmds')}</th></tr>` +
     DEV.devices.map(d => {
       const dg = d.diag || {}, tot = (dg.read_ok || 0) + (dg.read_fail || 0);
       const rate = tot ? dg.read_ok * 100 / tot : null;
@@ -126,15 +136,19 @@ function drawDevices() {
         <td class="${rate == null ? '' : rate >= 95 ? 'ok' : rate >= 80 ? 'warn' : 'bad'}">${rate == null ? '--' : rate.toFixed(1) + '%'}</td>
         <td>${d.rows_24h}${d.errors_24h ? ` <span class="bad">(${d.errors_24h} err)</span>` : ''}</td>
         <td>${d.queue ?? '--'}</td>
-        <td>${ip ? `<a href="http://${ip}/" target="_blank">${t('cfg')}</a> · <a href="http://${ip}/log" target="_blank">${t('log')}</a> · <a href="http://${ip}/sensor" target="_blank">${t('sensor')}</a>` : '--'}</td></tr>`;
+        <td>${esc((d.via || 'http').toUpperCase())}${d.mqtt?.status ? ` <span class="${d.mqtt.status === 'online' ? 'ok' : 'bad'}">● MQTT</span>` : ''}</td>
+        <td>${ip ? `<a href="http://${ip}/" target="_blank">${t('cfg')}</a> · <a href="http://${ip}/log" target="_blank">${t('log')}</a> · <a href="http://${ip}/sensor" target="_blank">${t('sensor')}</a>` : '--'}</td>
+        <td>${SYS?.mqtt ? ['read', 'info', 'fwcheck', 'reboot'].map(c => `<button class="cmd" data-dev="${esc(d.device)}" data-cmd="${c}">${t({ read: 'c_read', info: 'c_info', fwcheck: 'c_fw', reboot: 'c_reboot' }[c])}</button>`).join(' ') : '<span class="muted">--</span>'}
+          ${d.mqtt?.event ? `<div class="muted" style="white-space:normal;max-width:340px;margin-top:4px">${t('last_ev')}: <b class="${d.mqtt.event.ok ? 'ok' : 'bad'}">${esc(d.mqtt.event.cmd)}</b> ${esc(d.mqtt.event.msg)} <span>(${esc((d.mqtt.event.time || '').slice(11))})</span></div>` : ''}</td></tr>`;
     }).join('');
-  $('fwNote').textContent = fw ? t('fw_new', fw.version) : t('fw_none');
+  $('fwNote').textContent = (fw ? t('fw_new', fw.version) : t('fw_none')) + (SYS?.mqtt ? '' : ' · ' + t('mqtt_need'));
+  document.querySelectorAll('button.cmd').forEach(b => b.onclick = () => sendCmd(b.dataset.dev, b.dataset.cmd));
 }
 
 function drawCal() {
   const devs = ['*', ...DEV.devices.map(d => d.device)];
   $('calDev').innerHTML = devs.map(d => `<option value="${esc(d)}"${d === calDev ? ' selected' : ''}>${d === '*' ? t('all') : esc(d)}</option>`).join('');
-  $('tokWrap').style.display = CAL.protected ? '' : 'none';
+  $('tokWrap').style.display = CAL.protected ? '' : 'none';   // token เดียวกันใช้กับคำสั่ง MQTT
   const cur = CAL.calibration[calDev] || {};
   $('cal').innerHTML = `<tr><th>${t('field')}</th><th>${t('factor')}</th><th>${t('offset')}</th></tr>` +
     CAL.fields.map(f => `<tr><td>${esc(fieldLabel(f))} <span class="muted">${esc(f.name)}${f.unit ? ' · ' + esc(f.unit) : ''}</span></td>
@@ -149,7 +163,9 @@ function drawSys() {
     [t('db'), `${esc(s.db)} · ${(s.db_bytes / 1048576).toFixed(1)} MB`],
     [t('raw_rows'), s.rows.toLocaleString()], [t('hourly'), s.hourly_rows.toLocaleString()],
     [t('maint'), m && m.started ? `${esc(m.started)} · ${m.ok ? '<span class="ok">OK</span>' : '<span class="bad">' + esc(m.error) + '</span>'}${m.backup ? ' · ' + esc(m.backup) : ''}` : t('never')],
-    [t('uploads'), up || t('none')], [t('mqtt'), s.mqtt ? t('on') : t('off')], [t('webhook'), s.webhook ? t('on') : t('off')],
+    [t('uploads'), up || t('none')],
+    [t('mqtt'), s.mqtt ? `${esc(s.mqtt.host)} · <span class="${s.mqtt.connected ? 'ok' : 'bad'}">${t(s.mqtt.connected ? 'mq_conn' : 'mq_down')}</span> · prefix ${esc(s.mqtt.prefix)} · ${t('mq_msgs', s.mqtt.raw, s.mqtt.bad, s.mqtt.cmd)}` : t('off')],
+    [t('webhook'), s.webhook ? t('on') : t('off')],
   ].map(([k, v]) => `<b>${k}</b><span>${v}</span>`).join('');
 }
 
@@ -167,6 +183,14 @@ async function load() {
   [DEV, SYS] = await Promise.all([fetch('/api/devices').then(r => r.json()), fetch('/api/system').then(r => r.json())]);
   if (!CAL) CAL = await (await fetch('/api/calibration')).json();
   drawAll();
+}
+async function sendCmd(dev, cmd) {
+  if (cmd === 'reboot' && !confirm(t('sure_reboot', dev))) return;
+  const r = await fetch(`/api/devices/${encodeURIComponent(dev)}/cmd`, { method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Token': $('tok').value }, body: JSON.stringify({ cmd }) });
+  const j = await r.json().catch(() => ({}));
+  $('cmdMsg').innerHTML = j.ok ? `<span class="ok">${esc(t('sent', cmd))}</span>` : `<span class="bad">${t('err')}${esc(j.error || r.status)}</span>`;
+  if (j.ok) [1500, 4000, 9000].forEach(ms => setTimeout(load, ms));
 }
 $('calDev').onchange = e => { calDev = e.target.value; drawCal(); };
 $('save').onclick = async () => {

@@ -244,7 +244,38 @@ install_autostart.bat remove   (ยกเลิก)</code></pre>
   <h3>10.4 ตัวเลือกอื่น</h3>
   <p><code>--stale-min 5</code> นาทีที่ถือว่าขาดการติดต่อ · <code>--calibration calibration.json</code> · <code>--firmware-dir firmware_bin</code> · <code>--log-file logs\server.log</code> · <code>--rs485-demo</code> จำลอง ESP สำหรับทดสอบ</p>
 
-  <h2 id="th-faq">11. คำถามที่พบบ่อย / แก้ปัญหา</h2>
+  <h2 id="th-mqtt">11. MQTT (server + ESP8266 v2.9)</h2>
+  <p>ใช้ MQTT broker (เช่น Mosquitto) เป็นตัวกลาง: ESP ส่งข้อมูลเข้า broker, server รับมาแปลงค่า แล้วส่งค่าที่แปลงแล้วให้ Home Assistant และส่งคำสั่งกลับไปหา ESP ได้ ESP ไม่ต้องรู้ IP ของ server และรู้สถานะ online/offline ทันทีที่ ESP หลุด</p>
+  <pre><code>ESP8266 ──raw──▶ Mosquitto ──▶ server (app.py --mqtt) ──state──▶ Mosquitto ──▶ Home Assistant
+        ◀──cmd──           ◀── ปุ่มในหน้า 📡 อุปกรณ์</code></pre>
+  <div class="tw"><table><tr><th>Topic</th><th>ใครส่ง</th><th>เนื้อหา</th></tr>
+    <tr><td><code>ecowitt/&lt;device&gt;/raw</code></td><td>ESP</td><td>JSON เดียวกับ HTTP (register ดิบ, fw, diag, ts ถ้าเป็นข้อมูลย้อนหลัง)</td></tr>
+    <tr><td><code>ecowitt/&lt;device&gt;/status</code></td><td>ESP (retained, LWT)</td><td><code>online</code> / <code>offline</code> — broker ส่ง offline ให้เองเมื่อ ESP หลุด</td></tr>
+    <tr><td><code>ecowitt/&lt;device&gt;/cmd</code></td><td>server / คุณ</td><td><code>read</code> · <code>info</code> · <code>fwcheck</code> · <code>reboot</code> · <code>interval 30</code></td></tr>
+    <tr><td><code>ecowitt/&lt;device&gt;/event</code></td><td>ESP</td><td>ผลของคำสั่ง <code>{"cmd","ok","msg"}</code></td></tr>
+    <tr><td><code>ecowitt/&lt;device&gt;/state</code>, <code>/availability</code></td><td>server (retained)</td><td>ค่าที่แปลงแล้ว (อุณหภูมิ, AQI ...) สำหรับ Home Assistant</td></tr></table></div>
+  <h3>11.1 ติดตั้ง Mosquitto บน Windows</h3>
+  <ol><li>ดาวน์โหลดจาก mosquitto.org (Windows x64) ติดตั้งที่ <code>C:\Program Files\mosquitto</code></li>
+    <li>สร้างผู้ใช้ (เปิด cmd แบบ Administrator): <pre><code>cd "C:\Program Files\mosquitto"
+mosquitto_passwd -c passwd esp</code></pre></li>
+    <li>แก้ <code>mosquitto.conf</code> เพิ่ม: <pre><code>listener 1883
+allow_anonymous false
+password_file C:\Program Files\mosquitto\passwd</code></pre></li>
+    <li><code>net stop mosquitto</code> แล้ว <code>net start mosquitto</code> และอนุญาตพอร์ต 1883 ใน Windows Firewall</li></ol>
+  <p>ถ้ามี Home Assistant อยู่แล้ว ใช้ add-on "Mosquitto broker" ของ HA แทนได้</p>
+  <h3>11.2 ตั้ง server</h3>
+  <pre><code>pip install -r requirements-optional.txt
+python app.py --source none --mqtt 127.0.0.1 --mqtt-user esp --mqtt-password รหัสผ่าน</code></pre>
+  <p>ถ้าใช้ <code>install_autostart.bat</code> ให้ใส่ตัวเลือกเหล่านี้ใน <code>server_args.txt</code> หน้า 📡 อุปกรณ์ จะแสดงสถานะการเชื่อมต่อ MQTT ในส่วน "ระบบ"</p>
+  <h3>11.3 ตั้ง ESP (หน้าตั้งค่า → การ์ด MQTT)</h3>
+  <ul><li><b>Broker</b> = IP ของเครื่องที่รัน Mosquitto (เช่น 172.22.1.109), Port 1883, User / Password ที่สร้างไว้, Topic prefix <code>ecowitt</code> (ต้องตรงกับ <code>--mqtt-prefix</code> ของ server)</li>
+    <li><b>ส่งข้อมูลทาง:</b> <i>HTTP</i> = ส่งข้อมูลแบบเดิม แต่ใช้ MQTT สำหรับสถานะและคำสั่ง · <i>MQTT</i> = ส่งข้อมูลผ่าน broker ด้วย (คิวออฟไลน์ใช้ได้ทั้งสองแบบ)</li>
+    <li>หน้าสถานะของ ESP มีแถว "MQTT" บอกว่าเชื่อมต่อแล้วหรือไม่ และสาเหตุถ้าต่อไม่ได้</li></ul>
+  <h3>11.4 ส่งคำสั่งหา ESP</h3>
+  <p>หน้า 📡 อุปกรณ์ มีปุ่ม อ่านเดี๋ยวนี้ / ข้อมูล / เช็ค firmware / รีบูต ผลจะขึ้นใต้ปุ่มภายในไม่กี่วินาที (ถ้า server ตั้ง token ต้องใส่ token ในช่องของการ์ดปรับเทียบก่อน) หรือสั่งเองด้วย <code>mosquitto_pub -h 127.0.0.1 -u esp -P รหัส -t ecowitt/rs485-2/cmd -m info</code></p>
+  <p class="muted">MQTT ในระบบนี้ไม่เข้ารหัส (ไม่มี TLS) ใช้ภายในวง LAN เท่านั้น อย่าเปิดพอร์ต 1883 ออกอินเทอร์เน็ต</p>
+
+  <h2 id="th-faq">12. คำถามที่พบบ่อย / แก้ปัญหา</h2>
   <input class="search" placeholder="🔍 ค้นหาปัญหา เช่น timeout, ร้อน, WiFi" data-faq-search>
   <div data-faq>
   <details><summary>อ่านค่าไม่ได้เลย ขึ้น timeout (no response) ทุกครั้ง</summary>
@@ -281,6 +312,10 @@ install_autostart.bat remove   (ยกเลิก)</code></pre>
     <p>ESP ยังไม่ได้ sync เวลาจากอินเทอร์เน็ต (NTP) — ต้องมีอินเทอร์เน็ต ถ้าวงแลนไม่มีอินเทอร์เน็ตจะแสดงเป็นเวลานับจากบูต</p></details>
   <details><summary>เพิ่ม ESP / เซ็นเซอร์ตัวที่ 2</summary>
     <p>แฟลชด้วยชื่ออุปกรณ์ใหม่ (เช่น <code>rs485-3</code>) dashboard จะมีช่องเลือกอุปกรณ์ข้างหัวข้อ "เซ็นเซอร์ RS485" และหน้า 📡 อุปกรณ์ แสดงทุกตัว</p></details>
+  <details><summary>ESP ขึ้น MQTT "broker unreachable" / "refused: bad user/password"</summary>
+    <p>unreachable = ESP ต่อพอร์ต 1883 ไม่ได้: เช็ค IP ของ broker, Mosquitto รันอยู่ (<code>net start mosquitto</code>), firewall เปิด 1883, มี <code>listener 1883</code> ใน conf (Mosquitto 2.x ไม่รับการต่อจากเครื่องอื่นถ้าไม่มีบรรทัดนี้) · bad user/password = ตรวจ user/รหัสในหน้าตั้งค่า ESP กับ <code>mosquitto_passwd</code></p></details>
+  <details><summary>ส่งข้อมูลทาง MQTT แล้ว dashboard ไม่มีข้อมูล</summary>
+    <p>server ต้องรันด้วย <code>--mqtt</code> broker เดียวกัน และ prefix ต้องตรงกันทั้งสองฝั่ง (ค่าเริ่มต้น <code>ecowitt</code>) ดูหน้า 📡 อุปกรณ์ ส่วน "ระบบ" ว่า MQTT เชื่อมต่อแล้ว และนับ "รับข้อมูล" เพิ่มขึ้น</p></details>
   <details><summary>ปุ่ม 🔔 ไม่มี / ไม่มีการแจ้งเตือนเด้งขึ้น</summary>
     <p>เบราว์เซอร์อนุญาตการแจ้งเตือนเฉพาะหน้าที่เปิดผ่าน <code>localhost</code> หรือ https เปิดจาก IP เช่น <code>172.22.1.109</code> จะใช้ได้แค่แถบแดง ถ้าต้องการแจ้งเตือนเข้ามือถือให้ใช้ <code>--alert-webhook</code> ต่อกับบริการส่ง LINE/Telegram หรือ Home Assistant</p></details>
   <details><summary>AQI ไม่ตรงกับ Air4Thai</summary>
@@ -293,7 +328,7 @@ install_autostart.bat remove   (ยกเลิก)</code></pre>
     <p>เช็คว่า ESP เป็น v2.8 ขึ้นไป, เปิด "อัปเดตอัตโนมัติ", เปิด <code>http://server:5000/firmware/manifest.json</code> แล้วเห็นเวอร์ชันใหม่กว่าของ ESP และ URL server ในหน้าตั้งค่า ESP ถูกต้อง กด "เช็คเดี๋ยวนี้" แล้วดูผลในหน้าสถานะ/Log</p></details>
   </div>
 
-  <h2 id="th-ref">12. ข้อมูลอ้างอิง</h2>
+  <h2 id="th-ref">13. ข้อมูลอ้างอิง</h2>
   <div class="tw"><table><tr><th>รายการ</th><th>ค่า</th></tr>
     <tr><td>เซ็นเซอร์</td><td>ComWinTop CWT-UWD · 4800 8N1 · address 1 · function 03 · register 500–515</td></tr>
     <tr><td>Slave ID / baud register</td><td>2000 (0x7D0) / 2001 (0x7D1)</td></tr>
@@ -439,7 +474,38 @@ install_autostart.bat remove   (uninstall)</code></pre>
   <h3>10.4 Other options</h3>
   <p><code>--stale-min 5</code> minutes before a device counts as offline · <code>--calibration calibration.json</code> · <code>--firmware-dir firmware_bin</code> · <code>--log-file logs\server.log</code> · <code>--rs485-demo</code> simulates an ESP for testing</p>
 
-  <h2 id="en-faq">11. FAQ / troubleshooting</h2>
+  <h2 id="en-mqtt">11. MQTT (server + ESP8266 v2.9)</h2>
+  <p>An MQTT broker (e.g. Mosquitto) sits in the middle: the ESP publishes its data to the broker, the server decodes it, publishes decoded values for Home Assistant, and can send commands back to the ESP. The ESP does not need the server's IP, and an ESP dropping off is known immediately.</p>
+  <pre><code>ESP8266 ──raw──▶ Mosquitto ──▶ server (app.py --mqtt) ──state──▶ Mosquitto ──▶ Home Assistant
+        ◀──cmd──           ◀── buttons on the 📡 Devices page</code></pre>
+  <div class="tw"><table><tr><th>Topic</th><th>Sent by</th><th>Content</th></tr>
+    <tr><td><code>ecowitt/&lt;device&gt;/raw</code></td><td>ESP</td><td>Same JSON as HTTP (raw registers, fw, diag, ts for queued data)</td></tr>
+    <tr><td><code>ecowitt/&lt;device&gt;/status</code></td><td>ESP (retained, LWT)</td><td><code>online</code> / <code>offline</code> — the broker publishes offline when the ESP drops</td></tr>
+    <tr><td><code>ecowitt/&lt;device&gt;/cmd</code></td><td>server / you</td><td><code>read</code> · <code>info</code> · <code>fwcheck</code> · <code>reboot</code> · <code>interval 30</code></td></tr>
+    <tr><td><code>ecowitt/&lt;device&gt;/event</code></td><td>ESP</td><td>Command result <code>{"cmd","ok","msg"}</code></td></tr>
+    <tr><td><code>ecowitt/&lt;device&gt;/state</code>, <code>/availability</code></td><td>server (retained)</td><td>Decoded values (temperature, AQI ...) for Home Assistant</td></tr></table></div>
+  <h3>11.1 Install Mosquitto on Windows</h3>
+  <ol><li>Download from mosquitto.org (Windows x64) and install to <code>C:\Program Files\mosquitto</code></li>
+    <li>Create a user (cmd as Administrator): <pre><code>cd "C:\Program Files\mosquitto"
+mosquitto_passwd -c passwd esp</code></pre></li>
+    <li>Add to <code>mosquitto.conf</code>: <pre><code>listener 1883
+allow_anonymous false
+password_file C:\Program Files\mosquitto\passwd</code></pre></li>
+    <li><code>net stop mosquitto</code> then <code>net start mosquitto</code>, and allow port 1883 in Windows Firewall</li></ol>
+  <p>If you already run Home Assistant, its "Mosquitto broker" add-on works too.</p>
+  <h3>11.2 Server</h3>
+  <pre><code>pip install -r requirements-optional.txt
+python app.py --source none --mqtt 127.0.0.1 --mqtt-user esp --mqtt-password &lt;password&gt;</code></pre>
+  <p>With <code>install_autostart.bat</code>, put these options in <code>server_args.txt</code>. The 📡 Devices page shows the MQTT connection under "System".</p>
+  <h3>11.3 ESP (Settings → MQTT card)</h3>
+  <ul><li><b>Broker</b> = IP of the PC running Mosquitto (e.g. 172.22.1.109), port 1883, the user/password you created, topic prefix <code>ecowitt</code> (must match the server's <code>--mqtt-prefix</code>)</li>
+    <li><b>Send data via:</b> <i>HTTP</i> = data as before, MQTT used for status and commands · <i>MQTT</i> = data through the broker too (the offline queue works either way)</li>
+    <li>The ESP status page has an "MQTT" row showing whether it is connected, or why not.</li></ul>
+  <h3>11.4 Sending commands to the ESP</h3>
+  <p>The 📡 Devices page has Read now / Info / Check firmware / Reboot buttons; the result appears under them within seconds (if the server uses a token, enter it in the calibration card first). Or run <code>mosquitto_pub -h 127.0.0.1 -u esp -P &lt;password&gt; -t ecowitt/rs485-2/cmd -m info</code></p>
+  <p class="muted">MQTT here is not encrypted (no TLS). Use it on the LAN only; never open port 1883 to the internet.</p>
+
+  <h2 id="en-faq">12. FAQ / troubleshooting</h2>
   <input class="search" placeholder="🔍 Search, e.g. timeout, hot, WiFi" data-faq-search>
   <div data-faq>
   <details><summary>No readings at all — always "timeout (no response)"</summary>
@@ -476,6 +542,10 @@ install_autostart.bat remove   (uninstall)</code></pre>
     <p>The ESP has not synced time from the internet (NTP) yet. Without internet access it shows time since boot.</p></details>
   <details><summary>Adding a second ESP / sensor</summary>
     <p>Flash with a new device name (e.g. <code>rs485-3</code>). The dashboard then shows a device picker next to "RS485 sensor", and the 📡 Devices page lists every device.</p></details>
+  <details><summary>ESP shows MQTT "broker unreachable" / "refused: bad user/password"</summary>
+    <p>Unreachable = the ESP cannot open port 1883: check the broker IP, that Mosquitto runs (<code>net start mosquitto</code>), the firewall allows 1883, and <code>listener 1883</code> is in the conf (Mosquitto 2.x refuses remote clients without it) · bad user/password = compare the ESP settings with <code>mosquitto_passwd</code></p></details>
+  <details><summary>Data is sent via MQTT but the dashboard is empty</summary>
+    <p>The server must run with <code>--mqtt</code> on the same broker, and the prefix must match on both sides (default <code>ecowitt</code>). On the 📡 Devices page, "System" should show MQTT connected with the "data" count rising.</p></details>
   <details><summary>No 🔔 button / no pop-up notifications</summary>
     <p>Browsers allow notifications only on pages opened via <code>localhost</code> or https. From an IP such as <code>172.22.1.109</code> only the red banner works. For phone alerts use <code>--alert-webhook</code> with a LINE/Telegram relay or Home Assistant.</p></details>
   <details><summary>AQI differs from Air4Thai</summary>
@@ -488,7 +558,7 @@ install_autostart.bat remove   (uninstall)</code></pre>
     <p>Check: the ESP runs v2.8+, "auto update" is on, <code>http://server:5000/firmware/manifest.json</code> shows a newer version than the ESP, and the server URL in the ESP settings is correct. Press "Check now" and read the result on the status / Log page.</p></details>
   </div>
 
-  <h2 id="en-ref">12. Reference</h2>
+  <h2 id="en-ref">13. Reference</h2>
   <div class="tw"><table><tr><th>Item</th><th>Value</th></tr>
     <tr><td>Sensor</td><td>ComWinTop CWT-UWD · 4800 8N1 · address 1 · function 03 · registers 500–515</td></tr>
     <tr><td>Slave ID / baud register</td><td>2000 (0x7D0) / 2001 (0x7D1)</td></tr>
@@ -634,7 +704,38 @@ install_autostart.bat remove   （卸载）</code></pre>
   <h3>10.4 其他参数</h3>
   <p><code>--stale-min 5</code> 判定离线的分钟数 · <code>--calibration calibration.json</code> · <code>--firmware-dir firmware_bin</code> · <code>--log-file logs\server.log</code> · <code>--rs485-demo</code> 模拟 ESP 用于测试</p>
 
-  <h2 id="zh-faq">11. 常见问题 / 故障排除</h2>
+  <h2 id="zh-mqtt">11. MQTT（服务器 + ESP8266 v2.9）</h2>
+  <p>以 MQTT broker（如 Mosquitto）作为中转：ESP 把数据发布到 broker，服务器解码后把结果发布给 Home Assistant，并可向 ESP 发送命令。ESP 无需知道服务器 IP，ESP 掉线时也能立即得知。</p>
+  <pre><code>ESP8266 ──raw──▶ Mosquitto ──▶ 服务器 (app.py --mqtt) ──state──▶ Mosquitto ──▶ Home Assistant
+        ◀──cmd──           ◀── 📡 设备页上的按钮</code></pre>
+  <div class="tw"><table><tr><th>主题</th><th>发送方</th><th>内容</th></tr>
+    <tr><td><code>ecowitt/&lt;device&gt;/raw</code></td><td>ESP</td><td>与 HTTP 相同的 JSON（原始寄存器、fw、diag，补发数据带 ts）</td></tr>
+    <tr><td><code>ecowitt/&lt;device&gt;/status</code></td><td>ESP（retained, LWT）</td><td><code>online</code> / <code>offline</code> —— ESP 掉线时由 broker 自动发布 offline</td></tr>
+    <tr><td><code>ecowitt/&lt;device&gt;/cmd</code></td><td>服务器 / 你</td><td><code>read</code> · <code>info</code> · <code>fwcheck</code> · <code>reboot</code> · <code>interval 30</code></td></tr>
+    <tr><td><code>ecowitt/&lt;device&gt;/event</code></td><td>ESP</td><td>命令结果 <code>{"cmd","ok","msg"}</code></td></tr>
+    <tr><td><code>ecowitt/&lt;device&gt;/state</code>、<code>/availability</code></td><td>服务器（retained）</td><td>解码后的数值（温度、AQI ...），供 Home Assistant 使用</td></tr></table></div>
+  <h3>11.1 在 Windows 安装 Mosquitto</h3>
+  <ol><li>从 mosquitto.org 下载（Windows x64），安装到 <code>C:\Program Files\mosquitto</code></li>
+    <li>创建用户（以管理员身份打开 cmd）：<pre><code>cd "C:\Program Files\mosquitto"
+mosquitto_passwd -c passwd esp</code></pre></li>
+    <li>在 <code>mosquitto.conf</code> 中加入：<pre><code>listener 1883
+allow_anonymous false
+password_file C:\Program Files\mosquitto\passwd</code></pre></li>
+    <li>执行 <code>net stop mosquitto</code> 再 <code>net start mosquitto</code>，并在 Windows 防火墙放行 1883 端口</li></ol>
+  <p>若已有 Home Assistant，也可使用其 "Mosquitto broker" 加载项。</p>
+  <h3>11.2 服务器</h3>
+  <pre><code>pip install -r requirements-optional.txt
+python app.py --source none --mqtt 127.0.0.1 --mqtt-user esp --mqtt-password &lt;密码&gt;</code></pre>
+  <p>使用 <code>install_autostart.bat</code> 时，把这些参数写入 <code>server_args.txt</code>。📡 设备页的"系统"部分会显示 MQTT 连接状态。</p>
+  <h3>11.3 ESP（设置页 → MQTT 卡片）</h3>
+  <ul><li><b>Broker</b> = 运行 Mosquitto 的电脑 IP（如 172.22.1.109），端口 1883，填写创建的用户/密码，主题前缀 <code>ecowitt</code>（须与服务器的 <code>--mqtt-prefix</code> 一致）</li>
+    <li><b>数据发送方式：</b><i>HTTP</i> = 数据照旧，MQTT 只用于状态和命令 · <i>MQTT</i> = 数据也经由 broker 发送（两种方式都支持离线队列）</li>
+    <li>ESP 状态页有 "MQTT" 一行，显示是否已连接或连接失败的原因。</li></ul>
+  <h3>11.4 向 ESP 发送命令</h3>
+  <p>📡 设备页提供 立即读取 / 信息 / 检查固件 / 重启 按钮，几秒内结果会显示在按钮下方（若服务器设置了 token，请先在校准卡片中输入）。也可执行 <code>mosquitto_pub -h 127.0.0.1 -u esp -P &lt;密码&gt; -t ecowitt/rs485-2/cmd -m info</code></p>
+  <p class="muted">本系统的 MQTT 未加密（无 TLS），仅限局域网使用，切勿把 1883 端口开放到互联网。</p>
+
+  <h2 id="zh-faq">12. 常见问题 / 故障排除</h2>
   <input class="search" placeholder="🔍 搜索，例如 timeout、发热、WiFi" data-faq-search>
   <div data-faq>
   <details><summary>完全读不到数据，总是 "timeout (no response)"</summary>
@@ -671,6 +772,10 @@ install_autostart.bat remove   （卸载）</code></pre>
     <p>ESP 尚未从互联网同步时间（NTP）。没有互联网时显示开机后的时间。</p></details>
   <details><summary>添加第二个 ESP / 传感器</summary>
     <p>使用新的设备名烧录（如 <code>rs485-3</code>）。仪表板会在"RS485 传感器"旁显示设备选择框，📡 设备页列出所有设备。</p></details>
+  <details><summary>ESP 显示 MQTT "broker unreachable" / "refused: bad user/password"</summary>
+    <p>unreachable = ESP 无法连接 1883 端口：检查 broker IP、Mosquitto 是否运行（<code>net start mosquitto</code>）、防火墙是否放行 1883、conf 中是否有 <code>listener 1883</code>（Mosquitto 2.x 没有此行会拒绝其他电脑连接）· bad user/password = 核对 ESP 设置与 <code>mosquitto_passwd</code></p></details>
+  <details><summary>已通过 MQTT 发送数据，但仪表板没有数据</summary>
+    <p>服务器须以 <code>--mqtt</code> 连接同一个 broker，且两端前缀一致（默认 <code>ecowitt</code>）。在 📡 设备页"系统"中应显示 MQTT 已连接，且"数据"计数在增加。</p></details>
   <details><summary>没有 🔔 按钮 / 没有弹出通知</summary>
     <p>浏览器只允许通过 <code>localhost</code> 或 https 打开的页面发送通知。通过 <code>172.22.1.109</code> 这类 IP 打开时只有红色横幅。若需手机提醒，请使用 <code>--alert-webhook</code> 连接 LINE/Telegram 转发服务或 Home Assistant。</p></details>
   <details><summary>AQI 与 Air4Thai 不一致</summary>
@@ -683,7 +788,7 @@ install_autostart.bat remove   （卸载）</code></pre>
     <p>请检查：ESP 为 v2.8 以上、已开启"自动更新"、<code>http://server:5000/firmware/manifest.json</code> 显示的版本比 ESP 新、ESP 设置中的服务器 URL 正确。点击"立即检查"并在状态 / 日志页查看结果。</p></details>
   </div>
 
-  <h2 id="zh-ref">12. 参考信息</h2>
+  <h2 id="zh-ref">13. 参考信息</h2>
   <div class="tw"><table><tr><th>项目</th><th>数值</th></tr>
     <tr><td>传感器</td><td>ComWinTop CWT-UWD · 4800 8N1 · 地址 1 · 功能码 03 · 寄存器 500–515</td></tr>
     <tr><td>从机 ID / 波特率寄存器</td><td>2000 (0x7D0) / 2001 (0x7D1)</td></tr>

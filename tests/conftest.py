@@ -17,6 +17,8 @@ def server(tmp_path, monkeypatch):
     A.device_online.clear()
     A._insights_cache.clear()
     A._cal_cache.update(mtime=None, data={})
+    A.esp_mqtt.clear()
+    A.mqtt = None
     A.main(["--source", "none", "--db", str(tmp_path / "t.db"), "--no-maintenance",
             "--calibration", str(tmp_path / "cal.json"), "--firmware-dir", str(tmp_path / "fw"),
             "--backup-dir", str(tmp_path / "bk")])
